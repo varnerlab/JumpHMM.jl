@@ -35,6 +35,9 @@ stationary_distribution
 estimate_emissions
 sample_emission
 simulate(::MyJumpHiddenMarkovModel, ::Int64)
+episode_acf_grid
+episode_fit_score
+episode_log_scores
 tune(::MyJumpHiddenMarkovModel, ::Array{Float64,1})
 ```
 
@@ -95,6 +98,14 @@ build(::Type{MySingleIndexDependenceModel}, ::NamedTuple)
 build(::Type{MyHybridSingleIndexDependenceModel}, ::NamedTuple)
 sample_dependence(::MySingleIndexDependenceModel, ::Int64)
 sample_dependence(::MyHybridSingleIndexDependenceModel, ::Int64)
+```
+
+## General factor model
+
+```@docs
+MyGeneralFactorModel
+build(::Type{MyGeneralFactorModel}, ::NamedTuple)
+sample_dependence(::MyGeneralFactorModel, ::Int64)
 ```
 
 ## Sector factor model

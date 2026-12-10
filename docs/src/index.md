@@ -1,8 +1,8 @@
 # JumpHMM.jl
 
-The JumpHMM.jl package builds a hidden Markov model with jump episodes from the daily growth rates of a stock, and it simulates synthetic growth rates from that model. It also builds models of many assets, with a dependence model that links the assets. The method is described in:
+JumpHMM.jl fits hidden Markov models to daily stock growth rates and simulates paths with or without jump episodes. For a portfolio, the default general factor model shares simulated market, economic and sector movements across stocks and draws each stock's residual separately. The manuscript describes the single-asset model and its multi-asset extension.
 
-> Alswaidan A. and Varner J. *Hybrid Hidden Markov Model for Modeling Equity Excess Growth Rate Dynamics: A Discrete-State Approach with Jump-Diffusion*. Cornell University.
+> Alswaidan, A. and Varner, J. D. *Variance-Corrected Multi-Asset Equity Simulation with Hybrid Hidden Markov Marginals*. [Current manuscript (PDF)](https://github.com/varnerlab/HMM-w-jumps-paper/blob/main/arxiv-paper/Paper_v1.pdf).
 
 ## Growth rates
 We model growth rates, not share prices. The growth rate of a share price ``S`` over one time step ``\Delta t``, in years, is
@@ -13,14 +13,16 @@ g = \frac{1}{\Delta t} \ln\left(\frac{S(t + \Delta t)}{S(t)}\right)
 
 in units of 1/year. The excess growth rate subtracts the risk-free rate ``r_f``, in 1/year, from ``g``.
 
+For several assets, start with the [general factor model](general_factor.md). It shares simulated market, economic and sector paths across stocks.
+
 ## Stylized facts
-The model reproduces three stylized facts of the daily growth rates of stocks:
+Three empirical features of daily stock growth rates motivate the model.
 
 - __Heavy tails:__ Large moves happen more often than a normal distribution allows. The excess kurtosis of the growth rate is above zero.
 - __Little linear autocorrelation:__ The growth rate on one day says almost nothing about the growth rate on the next day.
 - __Volatility clustering:__ Large moves tend to follow large moves. The autocorrelation of the absolute growth rate stays positive for many days.
 
-The hidden Markov model gives the heavy tails and the small linear autocorrelation. Synthetic growth-rate paths simulated without jump episodes show less volatility clustering than the market data. The jump episodes add the missing volatility clustering.
+In the SPY study, paths without jumps reproduced much of the observed tail weight but showed less persistent volatility than the training data. Raising the probability or mean duration of a jump episode can change both features. The [tuning guide](tuning.md) explains how to measure the trade-off on simulated paths.
 
 ## Installation
 Install the package by running the following command in the Julia REPL:

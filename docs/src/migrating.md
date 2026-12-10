@@ -6,6 +6,10 @@ CurrentModule = JumpHMM
 
 Version 0.5.0 renames the types, functions, and settings of version 0.4.1, and every model is now made with one `build` function. The old names are gone, with no aliases. With the same inputs and seeds, version 0.5.0 gives the same numbers as version 0.4.1, except for the three changes in [Numbers that differ from 0.4.1](@ref). Version 0.6.0 removes the centering of the own draw of the sector factor model, the fourth change in that list.
 
+## Portfolio builds in 0.7
+
+A portfolio build now defaults to the [general factor model](general_factor.md) when you omit `dependence`. Supply the market ticker with `market`. Existing calls that specify a dependence type continue to select that model.
+
 ## General rules
 Most changes follow a few rules:
 

@@ -7,7 +7,7 @@ CurrentModule = JumpHMM
 The [`MyPortfolioModel`](@ref) type holds a model of many assets: a hidden Markov model of each asset and a dependence model that links the assets. One `build` call fits both from a matrix of share prices. The `tune`, `simulate`, and `validate` functions then work on the whole portfolio.
 
 ## Build
-The required keys are `tickers`, `prices`, `dependence`, `number_of_states`, and `ν`:
+The default is the [general factor model](general_factor.md). It requires `tickers`, `prices`, `market`, `number_of_states`, and `ν`. Specify `dependence` to choose another model, as in this copula example.
 
 ```julia
 import JumpHMM
@@ -29,6 +29,7 @@ The dependence model sets which other keys the build needs, and which tickers th
 
 | `dependence` | Needs `market` | Needs `sector` | Assets in `portfolio.tickers` |
 |:---|:---|:---|:---|
+| `MyGeneralFactorModel` (default) | yes | optional | every ticker except the market |
 | `MyGaussianCopulaModel` | no | no | every ticker |
 | `MyStudentTCopulaModel` | no | no | every ticker |
 | `MyVineCopulaModel` | no | no | every ticker |
@@ -43,6 +44,7 @@ The single-index model also takes `residual_method`, which the [Single-Index Mod
 ## Tune
 The [`tune`](@ref tune(::MyPortfolioModel, ::Array{Float64,2})) function tunes each hidden Markov model of the portfolio with the single-asset [`tune`](@ref tune(::MyJumpHiddenMarkovModel, ::Array{Float64,1})), and returns a new portfolio. The input portfolio is not changed. What we tune depends on the dependence model:
 
+- __General factor model:__ We tune each factor coordinate and nonzero own residual on its stored training series.
 - __Copula:__ We tune the model of each asset on the growth rates of that asset.
 - __Single-index and hybrid:__ We tune the model of each asset and the market model. A hybrid portfolio then tunes the models of the assets that the hybrid model holds, in a second pass.
 - __Sector factor:__ We tune the market model, each sector model, and each own model. The own scales `ψ` stay as they are.
@@ -54,6 +56,7 @@ Each model searches the whole grid, and a portfolio has many models. Start with 
 ## Simulate
 The [`simulate`](@ref simulate(::MyPortfolioModel, ::Int64)) function returns a `Dict{String,NamedTuple}`, keyed by ticker. Each entry holds the same three matrices as the single-asset `simulate` (`growth_rates`, `states`, and `episodes`), with one row for each day and one column for each path. How we draw the paths depends on the dependence model:
 
+- __General factor model:__ Stock states are zero. An episode flag marks a jump in the stock residual or a contributing shared coordinate. The market entry contains its own growth rates and the states and episode flags of the first coordinate.
 - __Copula:__ For each path, we draw uniform numbers from the copula and simulate one path of each asset from its own model. Then we sort the growth rates of each asset and put them in the order of the ranks of its uniform numbers. The `states` and `episodes` stay in the order of the path before this reorder.
 - __Single-index and hybrid:__ The growth rates come from `sample_dependence`. Because these paths have no states, `states` is `0` and `episodes` is `false`. A hybrid portfolio gives `number_of_steps - 1` days, because its `sample_dependence` drops the first day.
 - __Sector factor:__ Each path gets its own seed, drawn from `seed`, and comes from `sample_dependence`. An asset has `states` equal to `0`, and `episodes` is `true` on the days when the market, the sector, or the own draw of the asset is in a jump episode. The result also has an entry for the market ticker, with the states and episodes of the market model.
@@ -64,7 +67,7 @@ paths["JPM"].growth_rates     # the growth rates of JPM (1/year), days × paths
 ```
 
 ## Validate
-The [`validate`](@ref validate(::MyPortfolioModel, ::Array{Float64,2})) function returns a `Dict{String,MyValidationReportModel}`, keyed by ticker. It validates the model of each asset against the growth rates of that asset, with the single-asset [`validate`](@ref validate(::MyJumpHiddenMarkovModel, ::Array{Float64,1})). A sector factor portfolio validates each own model against the residual series it was fit to (`own_levels`) instead, because the own model describes the residual of the asset after its sector term.
+The [`validate`](@ref validate(::MyPortfolioModel, ::Array{Float64,2})) function returns a `Dict{String,MyValidationReportModel}`, keyed by ticker. It validates the model of each asset against the growth rates of that asset, with the single-asset [`validate`](@ref validate(::MyJumpHiddenMarkovModel, ::Array{Float64,1})). A general factor portfolio validates the nonzero own residuals on their fitted series. A sector factor portfolio validates each own model against the residual series it was fit to (`own_levels`) instead, because the own model describes the residual of the asset after its sector term.
 
 ```julia
 reports = JumpHMM.validate(portfolio, prices; number_of_paths = 100, seed = 5660);
@@ -72,4 +75,4 @@ reports["JPM"].ks_pass_rate   # the fraction of paths with a Kolmogorov-Smirnov 
 ```
 
 ## Price columns
-The portfolio stores the column of each ticker in the price matrix, the market included, in `tickers_map`. The `tune` and `validate` functions read the prices by these columns. To pass a price matrix with other columns, give `tickers_map` to both functions, and give `market_col` to `tune`.
+The portfolio stores the column of each ticker in the price matrix, the market included, in `tickers_map`. For the general factor model, `tune` uses the fitted factor coordinates and residuals, and `validate` uses the fitted residuals. To check performance on later dates, simulate a market of the appropriate length and compare its stock growth rates with those observed on the later dates. For models that read price columns during tuning or validation, pass `tickers_map` if the supplied column order changes, and pass `market_col` to `tune` when needed.

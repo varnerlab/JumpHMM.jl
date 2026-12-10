@@ -465,3 +465,26 @@ mutable struct MyPortfolioModel <: AbstractPortfolioModel
     # constructor -
     MyPortfolioModel() = new();
 end
+
+"""
+    MyGeneralFactorModel <: AbstractDependenceModel
+
+Fitted market, economic and sector factors for a panel of asset growth rates.
+Columns of `Θ` and `Δ` follow asset order. Rows of `Θ` contain the intercept,
+market and economic loadings. Rows of `Δ` follow the sorted sector names.
+Factor paths have the market first, then economic factors in input order,
+then sectors. The training coordinates `Z` and residuals `U` are retained
+for marginal diagnostics. A residual explained to roundoff has no own model.
+"""
+mutable struct MyGeneralFactorModel <: AbstractDependenceModel
+    sectors::Vector{String}
+    Θ::Matrix{Float64}
+    Δ::Matrix{Float64}
+    μ::Vector{Float64}
+    A::Matrix{Float64}
+    Z::Matrix{Float64}
+    U::Matrix{Float64}
+    factor_models::Vector{MyJumpHiddenMarkovModel}
+    own_models::Vector{Union{Nothing,MyJumpHiddenMarkovModel}}
+    Δt::Float64
+end

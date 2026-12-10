@@ -18,7 +18,7 @@ module JumpHMM
     export MyClaytonBivariateCopulaModel, MyGumbelBivariateCopulaModel, MyFrankBivariateCopulaModel
     export MyVineEdgeModel, MyVineCopulaModel
     export MySingleIndexDependenceModel, MyHybridSingleIndexDependenceModel, MySectorFactorModel
-    export MyPortfolioModel
+    export MyGeneralFactorModel, MyPortfolioModel
 
     # growth rates -
     export excess_growth_rates, prices_from_growth_rates
@@ -32,7 +32,7 @@ module JumpHMM
     export simulate
 
     # tune the jump settings -
-    export tune
+    export tune, episode_log_scores, episode_acf_grid, episode_fit_score
 
     # validate a model against the data, and compare two samples -
     export validate, wasserstein_distance, hellinger_distance

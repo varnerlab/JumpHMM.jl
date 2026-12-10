@@ -24,6 +24,7 @@ makedocs(
         ],
 
         "Many assets" => [
+            "General Factor Model" => "general_factor.md",
             "Sector Factor Model" => "sector_factor.md",
             "Portfolio" => "portfolio.md",
             "Copulas" => "copulas.md",

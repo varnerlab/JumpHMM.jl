@@ -3,9 +3,9 @@
 [![CI](https://github.com/varnerlab/JumpHMM.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/varnerlab/JumpHMM.jl/actions/workflows/CI.yml)
 [![Documentation](https://github.com/varnerlab/JumpHMM.jl/actions/workflows/documentation.yml/badge.svg)](https://varnerlab.github.io/JumpHMM.jl/dev/)
 
-The JumpHMM.jl package builds a hidden Markov model with jump episodes from the daily growth rates of a stock, and it simulates synthetic growth rates from that model. It also builds models of many assets, with a dependence model that links the assets. The method is described in:
+JumpHMM.jl fits hidden Markov models to daily stock growth rates and simulates paths with or without jump episodes. For a portfolio, the default general factor model shares simulated market, economic and sector movements across stocks and draws each stock's residual separately. The manuscript describes the single-asset model and its multi-asset extension.
 
-> Alswaidan A. and Varner J. *Hybrid Hidden Markov Model for Modeling Equity Excess Growth Rate Dynamics: A Discrete-State Approach with Jump-Diffusion*. Cornell University.
+> Alswaidan, A. and Varner, J. D. *Variance-Corrected Multi-Asset Equity Simulation with Hybrid Hidden Markov Marginals*. [Current manuscript (PDF)](https://github.com/varnerlab/HMM-w-jumps-paper/blob/main/arxiv-paper/Paper_v1.pdf).
 
 ## Installation
 Install the package by running the following command in the Julia REPL:
@@ -16,7 +16,7 @@ Pkg.add(url = "https://github.com/varnerlab/JumpHMM.jl.git")
 ```
 
 ## Getting started
-The example below makes a synthetic share price series, builds and tunes a model, and simulates paths. We write the package name in front of every type and function.
+This example fits a single-asset model on the first 750 synthetic daily growth rates and tunes the episode settings on those same observations. It then simulates 100 paths of the same length as the 250 held-out growth rates.
 
 ```julia
 import JumpHMM
@@ -39,23 +39,31 @@ end
 
 g = JumpHMM.excess_growth_rates(S; rf = 0.0, Δt = Δt);  # the growth rates (1/year)
 
-model = JumpHMM.build(JumpHMM.MyJumpHiddenMarkovModel, (
-    growth_rates = g,       # the growth rates (1/year)
-    number_of_states = 20,  # the number of hidden states
-    ν = 5.0                 # the degrees of freedom of the Student-t emissions
-));
-
-tuned_model = JumpHMM.tune(model, g;
-    ϵ_range = range(1e-3, 5e-3, length = 3),  # the candidate probabilities that a jump episode starts on a given day
-    λ_range = range(10.0, 50.0, length = 3),  # the candidate values of the mean of the Poisson episode length (trading days)
-    number_of_paths = 20,                     # the number of simulated paths for each pair
-    seed = 5660                               # the seed of the random number generator
-);
-
-paths = JumpHMM.simulate(tuned_model, length(g); number_of_paths = 100, seed = 5660);
+training = g[1:750]
+model = JumpHMM.build(JumpHMM.MyJumpHiddenMarkovModel,
+    (growth_rates = training, number_of_states = 20, ν = 5.0))
+tuned_model = JumpHMM.tune(model, training;
+    ϵ_range = range(1e-4, 5e-3; length = 6), λ_range = range(10.0, 160.0; length = 6),
+    number_of_paths = 100, w_κ = 0.20, acf_lags = 25, seed = 5660)
+paths = JumpHMM.simulate(tuned_model, length(g[751:end]); number_of_paths = 100, seed = 15661)
 ```
 
+The grid search chooses episode frequency and mean duration together. For each setting, `tune` calculates the squared errors in clustering and excess kurtosis within each path that contains an episode, then averages the combined scores. The independent draws in `paths` can include paths without episodes. Their `episodes` flags identify the groups. To compare the observed and simulated clustering and excess kurtosis for 100 episode-containing paths at the later horizon, use `JumpHMM.episode_fit_score(tuned_model, g[751:end]; seed=15661)`.
+
 The [documentation](https://varnerlab.github.io/JumpHMM.jl/dev/) explains each step and the models of many assets.
+
+## Simulating several stocks
+
+The default portfolio fits the market, any supplied economic factors and all sector loadings before fitting one generator to each stock-specific residual. Supply a price column per ticker, one label per nonmarket ticker when using sectors, and one row per price change when supplying economic factors.
+
+```julia
+portfolio = JumpHMM.build(JumpHMM.MyPortfolioModel, (
+    prices = prices, tickers = tickers, market = "SPY", sector = labels,
+    economic_factors = x, number_of_states = 100, ν = 5.0))
+markets = JumpHMM.simulate(portfolio, 252; number_of_paths = 10, seed = 5660)
+```
+
+The [general factor guide](https://varnerlab.github.io/JumpHMM.jl/dev/general_factor/) describes the factor ordering, reduced models and price paths.
 
 ## Disclaimer and Risks
 __This content is offered solely for training and informational purposes__. No offer or solicitation to buy or sell securities or derivative products or any investment or trading advice or strategy is made, given, or endorsed by the teaching team.

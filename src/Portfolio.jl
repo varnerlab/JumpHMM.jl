@@ -62,7 +62,7 @@ What we tune depends on the dependence model of the portfolio. A copula portfoli
 portfolio also tunes the market model. A hybrid portfolio tunes the model of each asset, then the market model, and then the models of the assets
 that the hybrid model holds, in a second pass. A sector factor portfolio tunes the market model on the market prices, each sector model on its level
 series, and each own model on its level series. We turn the level series into growth rates with `rf = 0.0`, because the level series were built with
-`rf = 0.0`. The scales `ψ` of the own draws stay as they are.
+`rf = 0.0`. The scales `ψ` of the own draws stay as they are. A general factor portfolio tunes on the stored factor coordinates and nonzero own residuals.
 
 We visit the models of the assets in the order of the `marginals` dictionary. Without a `seed`, this order sets which random numbers each model draws.
 
@@ -122,7 +122,7 @@ function tune(portfolio::MyPortfolioModel, prices::Array{Float64,2}; tickers_map
     # tune the hidden Markov model of each asset on its price column, in the order of the marginals dictionary.
     # The own models of a sector factor model are tuned below -
     tuned_marginals = Dict{String,MyJumpHiddenMarkovModel}();
-    if (isa(dep, MySectorFactorModel) == false)
+    if !(dep isa Union{MySectorFactorModel,MyGeneralFactorModel})
         for (ticker, model) ∈ portfolio.marginals
             growth_rates = excess_growth_rates(prices[:, col_map[ticker]]; rf = rf, Δt = Δt);
             tuned_marginals[ticker] = _tune_portfolio_model(model, growth_rates, ϵ_range, λ_range, number_of_paths,
@@ -218,6 +218,22 @@ function tune(portfolio::MyPortfolioModel, prices::Array{Float64,2}; tickers_map
         dep = tuned_dep;
     end
 
+    # Fit the jump settings on the same coordinates and residuals as the component models.
+    if dep isa MyGeneralFactorModel
+        dep = deepcopy(dep)
+        for j in eachindex(dep.factor_models)
+            dep.factor_models[j] = _tune_portfolio_model(dep.factor_models[j], dep.Z[:, j], ϵ_range, λ_range,
+                number_of_paths, number_of_steps, w_κ, p_neg, N_tail, acf_lags, seed)
+        end
+        for (i, ticker) in enumerate(portfolio.tickers)
+            if !isnothing(dep.own_models[i])
+                dep.own_models[i] = _tune_portfolio_model(dep.own_models[i], filter(isfinite, dep.U[:, i]), ϵ_range, λ_range,
+                    number_of_paths, number_of_steps, w_κ, p_neg, N_tail, acf_lags, seed)
+                tuned_marginals[ticker] = dep.own_models[i]
+            end
+        end
+    end
+
     # build the tuned portfolio -
     tuned = MyPortfolioModel();
     tuned.tickers = portfolio.tickers;
@@ -279,7 +295,7 @@ function simulate(portfolio::MyPortfolioModel, number_of_steps::Int64; number_of
     # check the dependence model, before we touch the random number generator -
     dep = portfolio.dependence;
     is_known = (isa(dep, MyGaussianCopulaModel) || isa(dep, MyStudentTCopulaModel) || isa(dep, MyVineCopulaModel) ||
-        isa(dep, MySingleIndexDependenceModel) || isa(dep, MyHybridSingleIndexDependenceModel) || isa(dep, MySectorFactorModel));
+        isa(dep, MySingleIndexDependenceModel) || isa(dep, MyHybridSingleIndexDependenceModel) || isa(dep, MySectorFactorModel) || isa(dep, MyGeneralFactorModel));
     if (is_known == false)
         throw(ArgumentError("unsupported dependence model: $(typeof(dep))"));
     end
@@ -347,6 +363,31 @@ function simulate(portfolio::MyPortfolioModel, number_of_steps::Int64; number_of
             end
         end
 
+    # Coordinate one is the market. An asset episode flags any active component with nonzero loading.
+    elseif dep isa MyGeneralFactorModel
+        for ticker in vcat(tickers, portfolio.market_ticker)
+            results[ticker] = (growth_rates = zeros(number_of_steps, number_of_paths),
+                states = zeros(Int, number_of_steps, number_of_paths), episodes = falses(number_of_steps, number_of_paths))
+        end
+        exposure = dep.A' * vcat(dep.Θ[2:end, :], dep.Δ)
+        for p in 1:number_of_paths
+            draw = sample_dependence(dep, number_of_steps)
+            market = results[portfolio.market_ticker]
+            market.growth_rates[:, p] = draw.factors[:, 1]
+            market.states[:, p] = draw.factor_states[:, 1]
+            market.episodes[:, p] = draw.factor_episodes[:, 1]
+            for (i, ticker) in enumerate(tickers)
+                results[ticker].growth_rates[:, p] = draw.G[:, i]
+                flags = view(results[ticker].episodes, :, p)
+                flags .= draw.own_episodes[:, i]
+                for j in axes(exposure, 1)
+                    if !iszero(exposure[j, i])
+                        flags .|= view(draw.factor_episodes, :, j)
+                    end
+                end
+            end
+        end
+
     # sector factor: a different seed for each path, drawn from the seed we were given, or from the system entropy source -
     elseif (isa(dep, MySectorFactorModel) == true)
         rng = Random.RandomDevice();
@@ -383,7 +424,7 @@ end
         seed::Union{Int64,Nothing} = nothing) -> Dict{String,MyValidationReportModel}
 
 Validate the hidden Markov model of each asset of a portfolio against the growth rates of that asset, with `validate`. We turn each price column
-into growth rates with `portfolio.rf` and `portfolio.Δt`. A sector factor portfolio validates each own model against its own level series
+into growth rates with `portfolio.rf` and `portfolio.Δt`. A general factor portfolio validates its nonzero stock-specific residuals against their fitted training series. A sector factor portfolio validates each own model against its own level series
 instead, with `rf = 0.0`, because the own model describes the residual of the asset after its sector term.
 
 We visit the models of the assets in the order of the `marginals` dictionary. Without a `seed`, this order sets which random numbers each model draws.
@@ -430,6 +471,13 @@ function validate(portfolio::MyPortfolioModel, prices::Array{Float64,2}; tickers
             growth_rates = excess_growth_rates(dep.own_levels[:, i]; rf = 0.0, Δt = portfolio.Δt);
             reports[dep.tickers[i]] = validate(dep.own_models[i], growth_rates; number_of_paths = number_of_paths, α = α,
                 acf_lags = acf_lags, seed = seed);
+        end
+    elseif dep isa MyGeneralFactorModel
+        for (i, ticker) in enumerate(portfolio.tickers)
+            if !isnothing(dep.own_models[i])
+                reports[ticker] = validate(dep.own_models[i], filter(isfinite, dep.U[:, i]); number_of_paths = number_of_paths,
+                    α = α, acf_lags = acf_lags, seed = seed)
+            end
         end
     else
         # every other dependence model: check the hidden Markov model of each asset on its price column, in the order of the

@@ -1417,17 +1417,14 @@ end
 """
     build(model::Type{MyPortfolioModel}, data::NamedTuple) -> MyPortfolioModel
 
-Fit a model of several assets: one hidden Markov model for each asset, and a dependence model that links the assets.
-The dependence model is a Gaussian, Student-t, or vine copula fit to the growth rates of all the assets, a single-index model,
-a hybrid single-index model, or a sector factor model. The single-index, hybrid, and sector factor models use a market,
-and a portfolio built from one of them leaves the market ticker out of `tickers`.
+Fit a portfolio of assets from price histories. The default general factor model fits generators to shared factors
+and stock-specific residuals. A portfolio built with a market factor stores the nonmarket assets in `tickers`.
 
 ### Arguments
 - `model::Type{MyPortfolioModel}`: The type to build
 - `data::NamedTuple`: The inputs. The required keys are:
     - `tickers::Array{String,1}`: The label of each column of `prices`
     - `prices::Array{Float64,2}`: The prices, one row per day and one column per ticker
-    - `dependence::Type`: The type of the dependence model: `MyGaussianCopulaModel`, `MyStudentTCopulaModel`, `MyVineCopulaModel`, `MySingleIndexDependenceModel`, `MyHybridSingleIndexDependenceModel`, or `MySectorFactorModel`
     - `number_of_states::Int64`: The number of states of each hidden Markov model
     - `ν::Float64`: The degrees of freedom of the Student-t emission distributions
 
@@ -1436,7 +1433,11 @@ and a portfolio built from one of them leaves the market ticker out of `tickers`
 
 ### Optional Arguments
 The optional keys of `data` and their defaults are:
-- `market::String`: The ticker of the market. It is required for the single-index, hybrid, and sector factor models, and it must be in `tickers`. Default: `""`
+- `dependence::Type`: Default: `MyGeneralFactorModel`. Other choices are the Gaussian, Student-t and vine copulas, the single-index and hybrid single-index models, and `MySectorFactorModel`.
+- `economic_factors`: Optional days-by-factors matrix for the general factor model, aligned to price changes.
+- `cholesky_step`: Mix the general model's factor paths with their fitted Cholesky factor. Default: true.
+- `hmm_options`: Jump settings for the general factor model (ϵ, λ, p_neg and N_tail).
+- `market::String`: The ticker of the market. The default general factor model requires it. It is required for the single-index, hybrid, and sector factor models, and it must be in `tickers`. Default: `""`
 - `rf::Float64`: The risk-free rate, per year, used for the growth rates of the prices. Default: `0.0`
 - `Δt::Float64`: The time step of the growth rates, in years. Default: `1/252`
 - `min_obs::Int64`: The fewest growth rates a state needs to use its own emission estimates. Default: `2`
@@ -1459,7 +1460,7 @@ function build(model::Type{MyPortfolioModel}, data::NamedTuple)::MyPortfolioMode
 
     # check: every key is one we know. The sector factor build checks the keys of sector_options -
     _check_keys(data, [:tickers, :prices, :dependence, :number_of_states, :ν, :market, :rf, :Δt, :min_obs, :residual_method,
-        :sector, :sector_options], model);
+        :sector, :sector_options, :economic_factors, :cholesky_step, :hmm_options], model);
 
     # check: the required keys are present -
     if haskey(data, :tickers) == false
@@ -1467,9 +1468,6 @@ function build(model::Type{MyPortfolioModel}, data::NamedTuple)::MyPortfolioMode
     end
     if haskey(data, :prices) == false
         throw(ArgumentError("prices is required"));
-    end
-    if haskey(data, :dependence) == false
-        throw(ArgumentError("dependence is required"));
     end
     if haskey(data, :number_of_states) == false
         throw(ArgumentError("number_of_states is required"));
@@ -1479,7 +1477,7 @@ function build(model::Type{MyPortfolioModel}, data::NamedTuple)::MyPortfolioMode
     end
     tickers = data.tickers;
     prices = data.prices;
-    dependence = data.dependence;
+    dependence = get(data, :dependence, MyGeneralFactorModel);
     number_of_states = data.number_of_states;
     ν = data.ν;
 
@@ -1542,10 +1540,17 @@ function build(model::Type{MyPortfolioModel}, data::NamedTuple)::MyPortfolioMode
     is_single_index = dependence <: MySingleIndexDependenceModel;
     is_hybrid = dependence <: MyHybridSingleIndexDependenceModel;
     is_sector = dependence <: MySectorFactorModel;
-    if (is_copula || is_single_index || is_hybrid || is_sector) == false
+    is_general = dependence == MyGeneralFactorModel;
+    if !is_general && any(k -> haskey(data, k), (:economic_factors, :cholesky_step, :hmm_options))
+        throw(ArgumentError("economic_factors, cholesky_step and hmm_options require MyGeneralFactorModel"))
+    end
+    if is_general && (!isempty(sector_options) || haskey(data, :residual_method))
+        throw(ArgumentError("sector_options and residual_method do not apply to MyGeneralFactorModel"))
+    end
+    if (is_copula || is_single_index || is_hybrid || is_sector || is_general) == false
         throw(ArgumentError("unsupported dependence model: $(dependence)"));
     end
-    if (is_single_index || is_hybrid || is_sector) == true
+    if (is_single_index || is_hybrid || is_sector || is_general) == true
         if isempty(market) == true
             throw(ArgumentError("market is required for $(dependence)"));
         end
@@ -1569,6 +1574,40 @@ function build(model::Type{MyPortfolioModel}, data::NamedTuple)::MyPortfolioMode
     m.market_ticker = market;
     m.rf = rf;
     m.Δt = Δt;
+
+    # The general factor model takes aligned growth rates. Economic factors are already transformed.
+    if is_general
+        market_index = _market_index(tickers, market)
+        if market_index == 0 || !allunique(tickers)
+            throw(ArgumentError("tickers must be unique and include the named market"))
+        end
+        if size(prices, 1) < 3 || length(tickers) < 2 || !isfinite(rf) || !isfinite(Δt) || Δt <= 0
+            throw(ArgumentError("supply at least three price dates, a market, one or more assets, positive finite prices and Δt, and finite rf"))
+        end
+        for j in axes(prices, 2)
+            series = view(prices, :, j)
+            start = _history_start(series, 3)
+            if (j == market_index && start != 1) || minimum(view(series, start:length(series))) <= 0
+                throw(ArgumentError("the market must cover every price date and observed prices must be positive"))
+            end
+        end
+        columns = findall(!=(market_index), eachindex(tickers))
+        G = excess_growth_rates(prices; rf = rf, Δt = Δt)
+        options = get(data, :hmm_options, NamedTuple())
+        _check_type(:hmm_options, options, NamedTuple)
+        _check_keys(options, [:ϵ, :λ, :p_neg, :N_tail], model)
+        options = merge(options, (number_of_states = number_of_states, ν = ν, Δt = Δt, min_obs = min_obs))
+        m.dependence = build(MyGeneralFactorModel, (growth_rates = G[:, columns], market_growth_rates = G[:, market_index],
+            sector = sector, economic_factors = get(data, :economic_factors, zeros(size(G, 1), 0)),
+            cholesky_step = get(data, :cholesky_step, true), hmm_options = options))
+        m.tickers = tickers[columns]
+        m.marginals = Dict{String,MyJumpHiddenMarkovModel}()
+        for (i, ticker) in enumerate(m.tickers)
+            if !isnothing(m.dependence.own_models[i])
+                m.marginals[ticker] = m.dependence.own_models[i]
+            end
+        end
+    end
 
     # copula: a hidden Markov model for each asset, then a copula fit to the growth rates of all the assets -
     if is_copula == true
@@ -1680,4 +1719,105 @@ function build(model::Type{MyPortfolioModel}, data::NamedTuple)::MyPortfolioMode
 
     # return -
     return m;
+end
+
+"""
+    build(::Type{MyGeneralFactorModel}, data::NamedTuple)
+
+Identify the shared factors and fit a jump HMM to each factor coordinate and
+each nonzero stock-specific residual. Supply `growth_rates` (days by assets)
+and `market_growth_rates` (one per day). Leading NaNs mark dates before a stock's history begins.
+Stock regressions and residual generators use each stock's observed dates, and daily sector means
+use the members present that day. The market and economic series must cover all dates. Optional `economic_factors` has one
+column per aligned series. Optional `sector` has one label per asset.
+Omitting either block fits the corresponding reduced model. By default,
+`cholesky_step=true` whitens the shared factors before fitting. Setting it
+to false fits each shared factor directly.
+
+Use `hmm_options` for the single-series build settings. The defaults are
+100 states, ν = 5, ϵ = 0.0001, λ = 100 and Δt = 1/252 year. Supply annualized
+log growth rates when compounding prices with the sampling method.
+
+```julia
+model = JumpHMM.build(JumpHMM.MyGeneralFactorModel, (
+    growth_rates = G, market_growth_rates = market, sector = labels, economic_factors = x))
+```
+"""
+function build(model::Type{MyGeneralFactorModel}, data::NamedTuple)::MyGeneralFactorModel
+    _check_keys(data, [:growth_rates, :market_growth_rates, :economic_factors, :sector,
+        :cholesky_step, :hmm_options], model)
+    if !haskey(data, :growth_rates) || !haskey(data, :market_growth_rates)
+        throw(ArgumentError("growth_rates and market_growth_rates are required"))
+    end
+    G = data.growth_rates
+    market = data.market_growth_rates
+    _check_type(:growth_rates, G, Matrix{Float64})
+    _check_type(:market_growth_rates, market, Vector{Float64})
+    days, assets = size(G)
+    x = get(data, :economic_factors, zeros(days, 0))
+    sector = get(data, :sector, String[])
+    whiten = get(data, :cholesky_step, true)
+    _check_type(:economic_factors, x, Matrix{Float64})
+    _check_type(:sector, sector, Vector{String})
+    _check_type(:cholesky_step, whiten, Bool)
+    if assets < 1 || days < 2 || length(market) != days || size(x, 1) != days
+        throw(ArgumentError("supply at least one asset and two aligned days for all series"))
+    end
+    if !all(isfinite, market) || !all(isfinite, x)
+        throw(ArgumentError("the market and economic factors must be finite on every date"))
+    end
+    if !isempty(sector) && (length(sector) != assets || any(isempty, sector))
+        throw(ArgumentError("sector must give one nonempty label per asset"))
+    end
+    options = get(data, :hmm_options, NamedTuple())
+    _check_type(:hmm_options, options, NamedTuple)
+    _check_keys(options, [:number_of_states, :ν, :ϵ, :λ, :p_neg, :N_tail, :Δt, :min_obs], model)
+    settings = merge((number_of_states = 100, ν = 5.0, ϵ = 1e-4, λ = 100.0, Δt = 1/252), options)
+    if !isfinite(settings.Δt) || settings.Δt <= 0 || get(settings, :min_obs, 2) < 2
+        throw(ArgumentError("Δt must be positive and finite and min_obs must be at least two"))
+    end
+
+    # Fit the market and economic loadings together. Each right-hand side is one stock.
+    X = hcat(ones(days), market, x)
+    starts = [_history_start(col, 2) for col in eachcol(G)]
+    Θ, E = _fit_factor_loadings(X, G, starts)
+
+    # Average the residuals by sector, then regress every stock on every sector.
+    sectors = String[]
+    F = zeros(days, 0)
+    Δ = zeros(0, assets)
+    U = E
+    if !isempty(sector)
+        sf = _available_sector_factors(E, sector, starts)
+        sectors, F = sf.sectors, sf.F
+        Δ, U = _fit_factor_loadings(F, E, starts)
+    end
+
+    # Independent draws in the fitted coordinates are mixed back by the sampler.
+    Y = hcat(market, x, F)
+    μ = zeros(size(Y, 2))
+    A = Matrix{Float64}(I, size(Y, 2), size(Y, 2))
+    Z = Y
+    if whiten
+        μ = vec(mean(Y; dims = 1))
+        A = Matrix(cholesky(Symmetric(cov(Y))).L)
+        Z = (Y .- μ') / UpperTriangular(A')
+    end
+
+    factor_models = MyJumpHiddenMarkovModel[]
+    for j in axes(Z, 2)
+        push!(factor_models, build(MyJumpHiddenMarkovModel, merge(settings, (growth_rates = Z[:, j],))))
+    end
+    own_models = Union{Nothing,MyJumpHiddenMarkovModel}[]
+    for i in axes(U, 2)
+        rows = starts[i]:days
+        residual = U[rows, i]
+        if norm(residual) <= 32 * eps(Float64) * norm(view(G, rows, i))
+            U[rows, i] .= 0.0
+            push!(own_models, nothing)
+        else
+            push!(own_models, build(MyJumpHiddenMarkovModel, merge(settings, (growth_rates = residual,))))
+        end
+    end
+    return MyGeneralFactorModel(sectors, Θ, Δ, μ, A, Z, U, factor_models, own_models, settings.Δt)
 end
