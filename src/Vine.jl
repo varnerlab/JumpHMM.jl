@@ -888,40 +888,19 @@ U = JumpHMM.sample_dependence(vine, 250);
 """
 function sample_dependence(model::MyVineCopulaModel, number_of_steps::Int64)::Array{Float64,2}
 
-    # initialize -
-    d = model.number_of_assets;
-    order = model.order;
-    edges = model.edges;
-    U = Matrix{Float64}(undef, number_of_steps, d);
-
-    # main loop - one row per step -
-    for s ∈ 1:number_of_steps
-
-        # draw one independent uniform number per asset -
-        w = rand(d);
-        v = zeros(d);
-        v[1] = w[1];
-
-        # push each draw through the inverse h-functions, from the last tree back to the first -
-        for k ∈ 2:d
-            q = w[k];
-            for tree ∈ (k-1):-1:1
-                edge_index = k - tree;
-                if edge_index > length(edges[tree])
-                    continue;
-                end
-                cop = edges[tree][edge_index].copula;
-                q = _bicop_hinv(cop, q, v[tree]);
+    assets = model.number_of_assets
+    draws = Matrix{Float64}(undef, number_of_steps, assets)
+    for day in 1:number_of_steps
+        innovations = rand(assets)
+        for k in 1:assets
+            value = innovations[k]
+            for tree in (k-1):-1:1
+                edge = model.edges[tree][k-tree]
+                # This root is conditioned on the preceding roots, as in the fitted tree.
+                value = _bicop_hinv(edge.copula, value, innovations[tree])
             end
-            v[k] = q;
-        end
-
-        # put the columns back in the order of the assets -
-        for k ∈ 1:d
-            U[s, order[k]] = v[k];
+            draws[day, model.order[k]] = value
         end
     end
-
-    # return -
-    return U;
+    return draws
 end

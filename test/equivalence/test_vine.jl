@@ -34,7 +34,7 @@ function vine_family_parameters(copula::JumpHMM.AbstractBivariateCopulaModel)::A
     return [copula.θ];
 end
 
-@testset "vine copula equals 0.4.1" begin
+@testset "vine fit equals 0.4.1" begin
     P = inputs["prices"]
     GA = JumpHMM.excess_growth_rates(P; rf = 0.0, Δt = 1/252)
     R = GA[:, 2:5]
@@ -52,7 +52,9 @@ end
     @test families == reference["vine/families"]
     @test parameters == reference["vine/parameters"]
     Random.seed!(10)
-    @test JumpHMM.sample_dependence(vine, 200) == reference["vine/U"]
+    # The first two coordinates use only first-tree edges and retain the legacy draws.
+    early = vine.order[1:2]
+    @test JumpHMM.sample_dependence(vine, 200)[:, early] == reference["vine/U"][:, early]
 end
 
 @testset "bivariate copulas equal 0.4.1" begin

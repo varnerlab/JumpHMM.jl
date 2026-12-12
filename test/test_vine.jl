@@ -1,3 +1,5 @@
+using Distributions: Normal, cdf, quantile
+
 @testset "vine copula" begin
     P = inputs["prices"]
     GA = JumpHMM.excess_growth_rates(P; rf = 0.0, Δt = 1/252)
@@ -48,4 +50,24 @@
     @test_throws ArgumentError JumpHMM.build(JumpHMM.MyVineCopulaModel, (growth_rates = fill(NaN, 5, 2),))
     @test_throws ArgumentError JumpHMM.build(JumpHMM.MyGaussianBivariateCopulaModel, (ρ = 1.5,))
     @test_throws ArgumentError JumpHMM.build(JumpHMM.MyGumbelBivariateCopulaModel, (θ = 0.5,))
+end
+
+@testset "three-asset Gaussian vine uses conditional root innovations" begin
+    function edge(i, j, given, rho)
+        pair = JumpHMM.build(JumpHMM.MyGaussianBivariateCopulaModel, (ρ=rho,))
+        return JumpHMM.build(JumpHMM.MyVineEdgeModel, (first=i, second=j, conditioned=given, copula=pair))
+    end
+    model = JumpHMM.MyVineCopulaModel()
+    model.number_of_assets = 3
+    model.order = [1, 2, 3]
+    model.edges = [[edge(1, 2, Int[], 0.6), edge(1, 3, Int[], 0.0)], [edge(2, 3, [1], 0.5)]]
+    Random.seed!(7421)
+    draws = JumpHMM.sample_dependence(model, 12)
+    Random.seed!(7421)
+    normal = Normal()
+    for day in axes(draws, 1)
+        a, b, c = quantile.(normal, rand(3))
+        expected = [a, 0.6*a + 0.8*b, 0.5*b + sqrt(0.75)*c]
+        @test draws[day, :] ≈ cdf.(normal, expected)
+    end
 end
