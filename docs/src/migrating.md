@@ -10,6 +10,12 @@ Version 0.5.0 renames the types, functions, and settings of version 0.4.1, and e
 
 A portfolio build now defaults to the [general factor model](general_factor.md) when you omit `dependence`. Supply the market ticker with `market`. Existing calls that specify a dependence type continue to select that model.
 
+## Replay and reversal in 0.8
+
+Version 0.8.0 adds the [replay buffer](replay.md) and the [reversal model](reversal.md). Both are off by default, and existing calls give the same numbers as version 0.7.1.
+
+The type `MyJumpHiddenMarkovModel` has three new fields, `N_buffer`, `p_replay`, and `N_recall`, and the type `MyGeneralFactorModel` has two new fields, `factor_reversals` and `own_reversals`. A model that an earlier version saved to a file, for example with JLD2, does not have these fields. Build the model again from its growth rates or prices.
+
 ## General rules
 Most changes follow a few rules:
 

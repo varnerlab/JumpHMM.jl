@@ -29,6 +29,7 @@ The module file `src/JumpHMM.jl` includes `src/Include.jl`, and it holds every e
 - `Finance.jl` holds the growth-rate helpers.
 - `Estimate.jl` holds the partition, transition matrix, and emission estimates.
 - `Factory.jl` holds every `build` method, which constructs a model from a NamedTuple.
+- `Replay.jl` holds the replay buffer and `tune_replay`, and `Reversal.jl` holds the variance ratio and the reversal model.
 - `Simulate.jl`, `Tune.jl`, `Validate.jl`, and `Decode.jl` hold `simulate`, `tune`, `validate`, and the decoding functions.
 - `Copula.jl`, `Vine.jl`, `SingleIndex.jl`, and `SectorFactor.jl` hold the dependence models.
 - `Portfolio.jl` holds the multi-asset model.
@@ -53,7 +54,7 @@ Every result of the package is identical (`==`) to the result of version 0.4.1, 
 - A Frank copula with `θ = 0.0` uses the formulas of the independence copula, where in version 0.4.1 the h-function returned `NaN`, its inverse a meaningless `3.8e-9`, and the log-density `-Inf`, so the vine fit never selected such an edge.
 - Version 0.6.0 no longer centers the own draw of the sector factor model, because each own model is fit to a residual that averages zero in the data. Each composed asset growth rate equals the 0.4.1 value plus `ψ_i ε_center[i]`, and the equivalence tests check exactly that shift with the stored 0.4.1 `ε_center`.
 
-A change keeps the arithmetic, the operation order, and the order of the random draws.
+A change keeps the arithmetic, the operation order, and the order of the random draws. The replay buffer and the reversal model of version 0.8.0 are off by default, and a model without them draws no extra random number.
 
 The files `test/reference/reference-0.4.1.jld2` and `test/reference/reference-0.4.1-checkbounds.jld2` hold the 0.4.1 results. Bounds checking changes the last bit of some sums, so the test loader picks the checkbounds file when the tests run with bounds checking forced on (`Pkg.test()`), and the other file when they run with `--check-bounds=auto`. Run the tests in both modes before a commit. The file `test/reference/README.md` explains how to regenerate the reference files.
 

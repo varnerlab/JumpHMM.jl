@@ -12,7 +12,7 @@ module JumpHMM
     export AbstractVineEdgeModel, AbstractPortfolioModel
 
     # export concrete types -
-    export MyJumpHiddenMarkovModel, MyValidationReportModel
+    export MyJumpHiddenMarkovModel, MyValidationReportModel, MyReversalModel
     export MyGaussianCopulaModel, MyStudentTCopulaModel
     export MyGaussianBivariateCopulaModel, MyStudentTBivariateCopulaModel
     export MyClaytonBivariateCopulaModel, MyGumbelBivariateCopulaModel, MyFrankBivariateCopulaModel
@@ -33,6 +33,12 @@ module JumpHMM
 
     # tune the jump settings -
     export tune, episode_log_scores, episode_acf_grid, episode_fit_score
+
+    # give a model a replay buffer -
+    export tune_replay, replay_distribution
+
+    # measure, remove, and add the reversal of growth rates over long horizons -
+    export variance_ratio, estimate_reversal, remove_reversal, add_reversal
 
     # validate a model against the data, and compare two samples -
     export validate, wasserstein_distance, hellinger_distance

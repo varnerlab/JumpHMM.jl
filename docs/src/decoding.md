@@ -4,7 +4,7 @@
 CurrentModule = JumpHMM
 ```
 
-Three functions use a model to analyze a series of growth rates. Each function starts from the stationary distribution on day 1, moves with the transition matrix, and uses the Student-t emission density of each state. The jump settings `ϵ`, `λ`, `p_neg`, and `N_tail` are not used.
+Three functions use a model to analyze a series of growth rates. Each function starts from the stationary distribution on day 1, moves with the transition matrix, and uses the Student-t emission density of each state. The jump settings `ϵ`, `λ`, `p_neg`, and `N_tail` and the replay settings `N_buffer`, `p_replay`, and `N_recall` are not used.
 
 The emission density of state ``k`` at the growth rate ``g`` is
 

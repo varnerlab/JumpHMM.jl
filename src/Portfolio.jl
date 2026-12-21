@@ -222,12 +222,12 @@ function tune(portfolio::MyPortfolioModel, prices::Array{Float64,2}; tickers_map
     if dep isa MyGeneralFactorModel
         dep = deepcopy(dep)
         for j in eachindex(dep.factor_models)
-            dep.factor_models[j] = _tune_portfolio_model(dep.factor_models[j], dep.Z[:, j], ϵ_range, λ_range,
+            dep.factor_models[j] = _tune_portfolio_model(dep.factor_models[j], _generator_series(dep.Z[:, j], dep.factor_reversals[j]), ϵ_range, λ_range,
                 number_of_paths, number_of_steps, w_κ, p_neg, N_tail, acf_lags, seed)
         end
         for (i, ticker) in enumerate(portfolio.tickers)
             if !isnothing(dep.own_models[i])
-                dep.own_models[i] = _tune_portfolio_model(dep.own_models[i], filter(isfinite, dep.U[:, i]), ϵ_range, λ_range,
+                dep.own_models[i] = _tune_portfolio_model(dep.own_models[i], _generator_series(dep.U[:, i], dep.own_reversals[i]), ϵ_range, λ_range,
                     number_of_paths, number_of_steps, w_κ, p_neg, N_tail, acf_lags, seed)
                 tuned_marginals[ticker] = dep.own_models[i]
             end
@@ -475,7 +475,7 @@ function validate(portfolio::MyPortfolioModel, prices::Array{Float64,2}; tickers
     elseif dep isa MyGeneralFactorModel
         for (i, ticker) in enumerate(portfolio.tickers)
             if !isnothing(dep.own_models[i])
-                reports[ticker] = validate(dep.own_models[i], filter(isfinite, dep.U[:, i]); number_of_paths = number_of_paths,
+                reports[ticker] = validate(dep.own_models[i], _generator_series(dep.U[:, i], dep.own_reversals[i]); number_of_paths = number_of_paths,
                     α = α, acf_lags = acf_lags, seed = seed)
             end
         end

@@ -4,6 +4,8 @@
 CurrentModule = JumpHMM
 ```
 
+This page explains how to choose the jump settings. The [Replay Buffer](replay.md#Choosing-the-settings) page explains how to choose the replay settings, which we tune first when a model uses both.
+
 The trigger probability controls how often an eligible day starts a duration draw. The Poisson mean sets its length, including draws of zero. The choice of settings depends on which feature of the observed growth rates the simulator needs to reproduce.
 
 ## Fitting persistence and fat tails together

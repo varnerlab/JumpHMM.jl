@@ -68,6 +68,9 @@ and a jump episode can move the asset into the tails.
 - `p_neg::Float64`: The probability that a day of a jump episode is in the negative tail
 - `N_tail::Int64`: The number of states in each tail that a jump episode can reach
 - `Δt::Float64`: The time step of the growth rates, in years
+- `N_buffer::Int64`: The length of the replay buffer, in trading days. The buffer holds the states of the most recent days
+- `p_replay::Float64`: The probability that an ordinary day replays a day of the buffer. A value of `0.0` means the model has no replay
+- `N_recall::Int64`: The recall error, in states. A replayed day lands on a random state at most `N_recall` states away from the stored state. A value of `0` means perfect recall
 """
 mutable struct MyJumpHiddenMarkovModel <: AbstractMarkovModel
 
@@ -88,9 +91,37 @@ mutable struct MyJumpHiddenMarkovModel <: AbstractMarkovModel
     p_neg::Float64
     N_tail::Int64
     Δt::Float64
+    N_buffer::Int64
+    p_replay::Float64
+    N_recall::Int64
 
     # constructor -
     MyJumpHiddenMarkovModel() = new();
+end
+
+"""
+    mutable struct MyReversalModel
+
+The `MyReversalModel` mutable struct describes how the growth rate of one asset reverses part of its recent moves.
+With `y[t]` the growth rate minus its mean, `y[t] = a * y[t-1] - κ * d[t-1] + x[t]`. The shock `x[t]` comes from another model, for
+example a hidden Markov model, and the running total `d[t] = ρ * d[t-1] + y[t]` counts older days less.
+
+### Required fields
+- `μ::Float64`: The mean growth rate
+- `a::Float64`: The effect of the growth rate of the day before. A negative value means that a gain tends to be followed by a loss
+- `κ::Float64`: The pull against the running total of earlier growth rates. A value of `0.0` means no pull
+- `ρ::Float64`: The weight the running total keeps from one day to the next
+"""
+mutable struct MyReversalModel
+
+    # data -
+    μ::Float64
+    a::Float64
+    κ::Float64
+    ρ::Float64
+
+    # constructor -
+    MyReversalModel() = new();
 end
 
 # --- Validation report ------------------------------------------------------------------------------------------------- #
@@ -475,6 +506,8 @@ market and economic loadings. Rows of `Δ` follow the sorted sector names.
 Factor paths have the market first, then economic factors in input order,
 then sectors. The training coordinates `Z` and residuals `U` are retained
 for marginal diagnostics. A residual explained to roundoff has no own model.
+Each entry of `factor_reversals` and `own_reversals` is `nothing`, or the
+reversal model whose shocks the matching generator describes.
 """
 mutable struct MyGeneralFactorModel <: AbstractDependenceModel
     sectors::Vector{String}
@@ -487,4 +520,12 @@ mutable struct MyGeneralFactorModel <: AbstractDependenceModel
     factor_models::Vector{MyJumpHiddenMarkovModel}
     own_models::Vector{Union{Nothing,MyJumpHiddenMarkovModel}}
     Δt::Float64
+    factor_reversals::Vector{Union{Nothing,MyReversalModel}}
+    own_reversals::Vector{Union{Nothing,MyReversalModel}}
+end
+
+# A model without reversal. Every generator then describes its coordinate or residual directly.
+function MyGeneralFactorModel(sectors, Θ, Δ, μ, A, Z, U, factor_models, own_models, Δt)
+    return MyGeneralFactorModel(sectors, Θ, Δ, μ, A, Z, U, factor_models, own_models, Δt,
+        fill(nothing, length(factor_models)), fill(nothing, length(own_models)))
 end

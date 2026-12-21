@@ -16,7 +16,9 @@ makedocs(
 
         "Single asset" => [
             "The Model" => "model.md",
+            "Replay Buffer" => "replay.md",
             "Jump Episodes" => "jump_episodes.md",
+            "Reversal" => "reversal.md",
             "Tuning" => "tuning.md",
             "Simulation" => "simulation.md",
             "Validation" => "validation.md",

@@ -4,7 +4,7 @@
 CurrentModule = JumpHMM
 ```
 
-A jump episode is a run of days on which the asset is in the tail states of the model, where the growth rates are large and negative or large and positive. Jump episodes give the simulated paths volatility clustering. This page explains the four jump settings and how [`simulate`](@ref simulate(::MyJumpHiddenMarkovModel, ::Int64)) uses them.
+A jump episode is a run of days on which the asset is in the tail states of the model, where the growth rates are large and negative or large and positive. Jump episodes add long runs of large moves to the simulated paths. The [replay buffer](replay.md) makes calm and rough periods last on the other days. This page explains the four jump settings and how [`simulate`](@ref simulate(::MyJumpHiddenMarkovModel, ::Int64)) uses them.
 
 ## The jump settings
 The jump settings are fields of the [`MyJumpHiddenMarkovModel`](@ref) and keys of its `build`:
@@ -29,9 +29,9 @@ We'll follow one path. The [`simulate`](@ref simulate(::MyJumpHiddenMarkovModel,
 
 1. __Day 1:__ The path starts in a state drawn from the stationary distribution, or in the state `start` if one is given, and the state emits a growth rate. Day 1 is never part of an episode.
 2. __Episode check:__ On each later day with no episode under way, a jump episode starts with probability ``\epsilon``.
-3. __Ordinary day:__ If no episode starts, the next state is drawn from the row of the transition matrix for the current state, and the new state emits a growth rate.
+3. __Ordinary day:__ If no episode starts, the next state is drawn from the row of the transition matrix for the current state, and the new state emits a growth rate. If the model has a [replay buffer](replay.md), the day can instead replay a day of the buffer.
 4. __Episode days:__ If an episode starts, we draw its length ``K``. On each of the next ``K`` days, starting today, the state is drawn from the negative tail with probability ``p_{\text{neg}}`` (`p_neg`) and from the positive tail otherwise, with each state of the tail equally likely. Each day of the episode picks its tail on its own, and the state of that day emits a growth rate.
-5. __After the episode:__ The next day is checked for a new episode. On an ordinary day, the path moves on from the last state of the episode with the transition matrix.
+5. __After the episode:__ The next day is checked for a new episode. On an ordinary day, the path moves on from the last state of the episode with the transition matrix, or replays a day of the buffer.
 
 An episode length of zero makes the day an ordinary day. An episode that would run past the last day stops at the last day. The `episodes` matrix of the result is `true` on the days of an episode.
 

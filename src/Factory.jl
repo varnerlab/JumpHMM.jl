@@ -127,6 +127,9 @@ The optional keys of `data` and their defaults are:
 - `N_tail::Int64`: The number of states in each tail that a jump episode can reach, at least `1`. Default: `5`
 - `Δt::Float64`: The time step of the growth rates, in years. Default: `1/252`
 - `min_obs::Int64`: The fewest growth rates a state needs to use its own emission estimates. Default: `2`
+- `N_buffer::Int64`: The length of the replay buffer, in trading days, at least `1`. It has no effect if `p_replay` is `0.0`. Default: `10`
+- `p_replay::Float64`: The probability that an ordinary day replays a day of the buffer, at least `0` and below `1`. A value of `0.0` means no replay. Default: `0.0`
+- `N_recall::Int64`: The recall error, in states, at least `0` and below `number_of_states`. A replayed day lands on a random state at most `N_recall` states away from the stored state. A value of `0` means perfect recall. It has no effect if `p_replay` is `0.0`. Default: `0`
 
 Any other key throws an `ArgumentError`. Each key must have the type shown. For example, write `ν = 5.0`, not `ν = 5`.
 
@@ -142,7 +145,7 @@ model = JumpHMM.build(JumpHMM.MyJumpHiddenMarkovModel, (
 function build(model::Type{MyJumpHiddenMarkovModel}, data::NamedTuple)::MyJumpHiddenMarkovModel
 
     # check: every key is one we know -
-    _check_keys(data, [:growth_rates, :number_of_states, :ν, :ϵ, :λ, :p_neg, :N_tail, :Δt, :min_obs], model);
+    _check_keys(data, [:growth_rates, :number_of_states, :ν, :ϵ, :λ, :p_neg, :N_tail, :Δt, :min_obs, :N_buffer, :p_replay, :N_recall], model);
 
     # check: the required keys are present -
     if haskey(data, :growth_rates) == false
@@ -165,6 +168,9 @@ function build(model::Type{MyJumpHiddenMarkovModel}, data::NamedTuple)::MyJumpHi
     N_tail = 5;
     Δt = 1/252;
     min_obs = 2;
+    N_buffer = 10;
+    p_replay = 0.0;
+    N_recall = 0;
     if haskey(data, :ϵ) == true
         ϵ = data.ϵ;
     end
@@ -183,6 +189,15 @@ function build(model::Type{MyJumpHiddenMarkovModel}, data::NamedTuple)::MyJumpHi
     if haskey(data, :min_obs) == true
         min_obs = data.min_obs;
     end
+    if haskey(data, :N_buffer) == true
+        N_buffer = data.N_buffer;
+    end
+    if haskey(data, :p_replay) == true
+        p_replay = data.p_replay;
+    end
+    if haskey(data, :N_recall) == true
+        N_recall = data.N_recall;
+    end
 
     # check: each value has the type we need -
     _check_type(:growth_rates, growth_rates, Array{Float64,1});
@@ -194,6 +209,9 @@ function build(model::Type{MyJumpHiddenMarkovModel}, data::NamedTuple)::MyJumpHi
     _check_type(:N_tail, N_tail, Int64);
     _check_type(:Δt, Δt, Float64);
     _check_type(:min_obs, min_obs, Int64);
+    _check_type(:N_buffer, N_buffer, Int64);
+    _check_type(:p_replay, p_replay, Float64);
+    _check_type(:N_recall, N_recall, Int64);
 
     # check: the values are in range. Each comparison is false for NaN, so a NaN value is rejected -
     if (number_of_states >= 1) == false
@@ -213,6 +231,15 @@ function build(model::Type{MyJumpHiddenMarkovModel}, data::NamedTuple)::MyJumpHi
     end
     if (N_tail >= 1) == false
         throw(ArgumentError("N_tail must be at least 1, got $(N_tail)"));
+    end
+    if (N_buffer >= 1) == false
+        throw(ArgumentError("N_buffer must be at least 1, got $(N_buffer)"));
+    end
+    if (p_replay >= 0.0 && p_replay < 1.0) == false
+        throw(ArgumentError("p_replay must be at least 0 and below 1, got $(p_replay)"));
+    end
+    if (N_recall >= 0 && N_recall < number_of_states) == false
+        throw(ArgumentError("N_recall must be at least 0 and below number_of_states = $(number_of_states), got $(N_recall)"));
     end
     number_of_finite = 0;
     for i ∈ eachindex(growth_rates)
@@ -255,6 +282,67 @@ function build(model::Type{MyJumpHiddenMarkovModel}, data::NamedTuple)::MyJumpHi
     m.p_neg = p_neg;
     m.N_tail = N_tail;
     m.Δt = Δt;
+    m.N_buffer = N_buffer;
+    m.p_replay = p_replay;
+    m.N_recall = N_recall;
+
+    # return -
+    return m;
+end
+
+"""
+    build(model::Type{MyReversalModel}, data::NamedTuple) -> MyReversalModel
+
+Build a reversal model from its parameters. Use [`estimate_reversal`](@ref) to choose the parameters from data.
+
+### Arguments
+- `model::Type{MyReversalModel}`: The type to build
+- `data::NamedTuple`: The inputs. The required keys are:
+    - `μ::Float64`: The mean growth rate, a finite number
+    - `a::Float64`: The effect of the growth rate of the day before, between `-1` and `1`
+    - `κ::Float64`: The pull against the running total of earlier growth rates, at least `0`
+    - `ρ::Float64`: The weight the running total keeps from one day to the next, at least `0` and below `1`
+
+### Returns
+- `MyReversalModel`: The model
+
+### Example
+```julia
+reversal = JumpHMM.build(JumpHMM.MyReversalModel, (μ = 0.0, a = -0.1, κ = 0.01, ρ = 0.95));
+```
+"""
+function build(model::Type{MyReversalModel}, data::NamedTuple)::MyReversalModel
+
+    # check: every key is one we know, every key is given, and each value has the type we need -
+    required = [:μ, :a, :κ, :ρ];
+    _check_keys(data, required, model);
+    for key ∈ required
+        if haskey(data, key) == false
+            throw(ArgumentError("$(key) is required"));
+        end
+        _check_type(key, data[key], Float64);
+    end
+
+    # check: the values are in range. Each comparison is false for NaN, so a NaN value is rejected -
+    if isfinite(data.μ) == false
+        throw(ArgumentError("μ must be finite, got $(data.μ)"));
+    end
+    if (abs(data.a) < 1.0) == false
+        throw(ArgumentError("a must be between -1 and 1, got $(data.a)"));
+    end
+    if (data.κ >= 0.0 && isfinite(data.κ)) == false
+        throw(ArgumentError("κ must be at least 0 and finite, got $(data.κ)"));
+    end
+    if (data.ρ >= 0.0 && data.ρ < 1.0) == false
+        throw(ArgumentError("ρ must be at least 0 and below 1, got $(data.ρ)"));
+    end
+
+    # build an empty model, then fill in the fields -
+    m = MyReversalModel();
+    m.μ = data.μ;
+    m.a = data.a;
+    m.κ = data.κ;
+    m.ρ = data.ρ;
 
     # return -
     return m;
@@ -1436,7 +1524,8 @@ The optional keys of `data` and their defaults are:
 - `dependence::Type`: Default: `MyGeneralFactorModel`. Other choices are the Gaussian, Student-t and vine copulas, the single-index and hybrid single-index models, and `MySectorFactorModel`.
 - `economic_factors`: Optional days-by-factors matrix for the general factor model, aligned to price changes.
 - `cholesky_step`: Mix the general model's factor paths with their fitted Cholesky factor. Default: true.
-- `hmm_options`: Jump settings for the general factor model (ϵ, λ, p_neg and N_tail).
+- `hmm_options`: Jump and replay settings for the general factor model (ϵ, λ, p_neg, N_tail, N_buffer, p_replay and N_recall).
+- `replay`, `replay_options`, `reversal`: Give the generators of the general factor model a tuned replay buffer and a reversal term. See the build of `MyGeneralFactorModel`. Default: `false` for `replay` and `reversal`
 - `market::String`: The ticker of the market. The default general factor model requires it. It is required for the single-index, hybrid, and sector factor models, and it must be in `tickers`. Default: `""`
 - `rf::Float64`: The risk-free rate, per year, used for the growth rates of the prices. Default: `0.0`
 - `Δt::Float64`: The time step of the growth rates, in years. Default: `1/252`
@@ -1460,7 +1549,7 @@ function build(model::Type{MyPortfolioModel}, data::NamedTuple)::MyPortfolioMode
 
     # check: every key is one we know. The sector factor build checks the keys of sector_options -
     _check_keys(data, [:tickers, :prices, :dependence, :number_of_states, :ν, :market, :rf, :Δt, :min_obs, :residual_method,
-        :sector, :sector_options, :economic_factors, :cholesky_step, :hmm_options], model);
+        :sector, :sector_options, :economic_factors, :cholesky_step, :hmm_options, :replay, :replay_options, :reversal], model);
 
     # check: the required keys are present -
     if haskey(data, :tickers) == false
@@ -1541,8 +1630,8 @@ function build(model::Type{MyPortfolioModel}, data::NamedTuple)::MyPortfolioMode
     is_hybrid = dependence <: MyHybridSingleIndexDependenceModel;
     is_sector = dependence <: MySectorFactorModel;
     is_general = dependence == MyGeneralFactorModel;
-    if !is_general && any(k -> haskey(data, k), (:economic_factors, :cholesky_step, :hmm_options))
-        throw(ArgumentError("economic_factors, cholesky_step and hmm_options require MyGeneralFactorModel"))
+    if !is_general && any(k -> haskey(data, k), (:economic_factors, :cholesky_step, :hmm_options, :replay, :replay_options, :reversal))
+        throw(ArgumentError("economic_factors, cholesky_step, hmm_options, replay, replay_options and reversal require MyGeneralFactorModel"))
     end
     if is_general && (!isempty(sector_options) || haskey(data, :residual_method))
         throw(ArgumentError("sector_options and residual_method do not apply to MyGeneralFactorModel"))
@@ -1595,11 +1684,12 @@ function build(model::Type{MyPortfolioModel}, data::NamedTuple)::MyPortfolioMode
         G = excess_growth_rates(prices; rf = rf, Δt = Δt)
         options = get(data, :hmm_options, NamedTuple())
         _check_type(:hmm_options, options, NamedTuple)
-        _check_keys(options, [:ϵ, :λ, :p_neg, :N_tail], model)
+        _check_keys(options, [:ϵ, :λ, :p_neg, :N_tail, :N_buffer, :p_replay, :N_recall], model)
         options = merge(options, (number_of_states = number_of_states, ν = ν, Δt = Δt, min_obs = min_obs))
         m.dependence = build(MyGeneralFactorModel, (growth_rates = G[:, columns], market_growth_rates = G[:, market_index],
             sector = sector, economic_factors = get(data, :economic_factors, zeros(size(G, 1), 0)),
-            cholesky_step = get(data, :cholesky_step, true), hmm_options = options))
+            cholesky_step = get(data, :cholesky_step, true), hmm_options = options, replay = get(data, :replay, false),
+            replay_options = get(data, :replay_options, NamedTuple()), reversal = get(data, :reversal, false)))
         m.tickers = tickers[columns]
         m.marginals = Dict{String,MyJumpHiddenMarkovModel}()
         for (i, ticker) in enumerate(m.tickers)
@@ -1738,6 +1828,14 @@ Use `hmm_options` for the single-series build settings. The defaults are
 100 states, ν = 5, ϵ = 0.0001, λ = 100 and Δt = 1/252 year. Supply annualized
 log growth rates when compounding prices with the sampling method.
 
+Set `replay=true` to give every generator a replay buffer whose length and probability
+`tune_replay` chooses from that generator's training series. `replay_options` passes
+`N_range`, `p_range`, `number_of_paths`, `acf_lags` and `seed` to the search. The seed
+defaults to 5660, so the same data give the same model. The searches run on the available
+threads, and each search keeps the recall error `N_recall` set in `hmm_options`. Set `reversal=true` to fit each generator to the shocks left after
+`estimate_reversal`. The factor coordinates share one pull and decay, and the
+stock-specific residuals share another. Both keys default to `false`.
+
 ```julia
 model = JumpHMM.build(JumpHMM.MyGeneralFactorModel, (
     growth_rates = G, market_growth_rates = market, sector = labels, economic_factors = x))
@@ -1745,7 +1843,7 @@ model = JumpHMM.build(JumpHMM.MyGeneralFactorModel, (
 """
 function build(model::Type{MyGeneralFactorModel}, data::NamedTuple)::MyGeneralFactorModel
     _check_keys(data, [:growth_rates, :market_growth_rates, :economic_factors, :sector,
-        :cholesky_step, :hmm_options], model)
+        :cholesky_step, :hmm_options, :replay, :replay_options, :reversal], model)
     if !haskey(data, :growth_rates) || !haskey(data, :market_growth_rates)
         throw(ArgumentError("growth_rates and market_growth_rates are required"))
     end
@@ -1771,7 +1869,14 @@ function build(model::Type{MyGeneralFactorModel}, data::NamedTuple)::MyGeneralFa
     end
     options = get(data, :hmm_options, NamedTuple())
     _check_type(:hmm_options, options, NamedTuple)
-    _check_keys(options, [:number_of_states, :ν, :ϵ, :λ, :p_neg, :N_tail, :Δt, :min_obs], model)
+    _check_keys(options, [:number_of_states, :ν, :ϵ, :λ, :p_neg, :N_tail, :Δt, :min_obs, :N_buffer, :p_replay, :N_recall], model)
+    use_replay = get(data, :replay, false)
+    use_reversal = get(data, :reversal, false)
+    replay_options = get(data, :replay_options, NamedTuple())
+    _check_type(:replay, use_replay, Bool)
+    _check_type(:reversal, use_reversal, Bool)
+    _check_type(:replay_options, replay_options, NamedTuple)
+    _check_keys(replay_options, [:N_range, :p_range, :number_of_paths, :acf_lags, :seed], model)
     settings = merge((number_of_states = 100, ν = 5.0, ϵ = 1e-4, λ = 100.0, Δt = 1/252), options)
     if !isfinite(settings.Δt) || settings.Δt <= 0 || get(settings, :min_obs, 2) < 2
         throw(ArgumentError("Δt must be positive and finite and min_obs must be at least two"))
@@ -1804,20 +1909,49 @@ function build(model::Type{MyGeneralFactorModel}, data::NamedTuple)::MyGeneralFa
         Z = (Y .- μ') / UpperTriangular(A')
     end
 
-    factor_models = MyJumpHiddenMarkovModel[]
-    for j in axes(Z, 2)
-        push!(factor_models, build(MyJumpHiddenMarkovModel, merge(settings, (growth_rates = Z[:, j],))))
-    end
-    own_models = Union{Nothing,MyJumpHiddenMarkovModel}[]
+    # Collect the training series of every generator. A residual explained to roundoff has none.
+    factor_series = [Z[:, j] for j in axes(Z, 2)]
+    own_series = Vector{Float64}[]
+    own_assets = Int[]
     for i in axes(U, 2)
         rows = starts[i]:days
         residual = U[rows, i]
         if norm(residual) <= 32 * eps(Float64) * norm(view(G, rows, i))
             U[rows, i] .= 0.0
-            push!(own_models, nothing)
         else
-            push!(own_models, build(MyJumpHiddenMarkovModel, merge(settings, (growth_rates = residual,))))
+            push!(own_series, residual)
+            push!(own_assets, i)
         end
     end
-    return MyGeneralFactorModel(sectors, Θ, Δ, μ, A, Z, U, factor_models, own_models, settings.Δt)
+
+    # Fit the reversal of the factors together and of the residuals together, and keep the shocks.
+    factor_reversals = Vector{Union{Nothing,MyReversalModel}}(nothing, length(factor_series))
+    own_reversals = Vector{Union{Nothing,MyReversalModel}}(nothing, assets)
+    if use_reversal
+        factor_reversals .= estimate_reversal(factor_series)
+        factor_series = [remove_reversal(factor_reversals[j], factor_series[j]) for j in eachindex(factor_series)]
+        if !isempty(own_series)
+            own_reversals[own_assets] .= estimate_reversal(own_series)
+            own_series = [remove_reversal(own_reversals[own_assets[k]], own_series[k]) for k in eachindex(own_series)]
+        end
+    end
+
+    # Fit one generator to each series, and give it a replay buffer if asked.
+    series = vcat(factor_series, own_series)
+    generators = [build(MyJumpHiddenMarkovModel, merge(settings, (growth_rates = g,))) for g in series]
+    if use_replay
+        N_range = get(replay_options, :N_range, [5, 10, 21, 42, 63, 126])
+        p_range = get(replay_options, :p_range, [0.0, 0.2, 0.4, 0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95])
+        number_of_paths = get(replay_options, :number_of_paths, 40)
+        acf_lags = get(replay_options, :acf_lags, 126)
+        seed = get(replay_options, :seed, 5660)
+        Threads.@threads for k in eachindex(generators)
+            generators[k] = tune_replay(generators[k], series[k]; N_range = N_range, p_range = p_range,
+                number_of_paths = number_of_paths, acf_lags = acf_lags, seed = seed + k)
+        end
+    end
+    factor_models = generators[1:length(factor_series)]
+    own_models = Vector{Union{Nothing,MyJumpHiddenMarkovModel}}(nothing, assets)
+    own_models[own_assets] .= generators[length(factor_series)+1:end]
+    return MyGeneralFactorModel(sectors, Θ, Δ, μ, A, Z, U, factor_models, own_models, settings.Δt, factor_reversals, own_reversals)
 end

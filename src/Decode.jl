@@ -3,7 +3,7 @@
 
 Find the most likely sequence of states for a sequence of growth rates (the Viterbi algorithm). The calculation is done with logarithms.
 Each state emits a growth rate from a location-scale Student-t distribution, built from the emission location, the emission scale, and the model's `ν`.
-The jump settings `ϵ` and `λ` are not used when decoding.
+The jump settings `ϵ` and `λ` and the replay settings `N_buffer`, `p_replay`, and `N_recall` are not used when decoding.
 
 ### Arguments
 - `model::MyJumpHiddenMarkovModel`: The model that describes the growth rates

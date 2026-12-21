@@ -4,7 +4,8 @@
 
 Simulate synthetic growth rate paths from a jump hidden Markov model. Day 1 of each path starts in a state and emits a growth rate.
 Every later day is an ordinary day or a day of a jump episode. On an ordinary day, the model draws the next state from the transition matrix. On a day of a jump
-episode, the model draws one of the tail states. A jump episode starts with probability `ϵ` on a given day and lasts a Poisson(`λ`) number of days.
+episode, the model draws one of the tail states. If the model has a replay buffer (`p_replay` above zero), an ordinary day instead replays a random day of the last
+`N_buffer` days with probability `p_replay`: it lands within `N_recall` states of the stored state and is turned up or down at random. The model then simulates and drops some days before day 1 to fill the buffer. A jump episode starts with probability `ϵ` on a given day and lasts a Poisson(`λ`) number of days.
 An episode length of zero makes the day an ordinary day. An episode that would run past the last day stops at the last day.
 
 ### Arguments
@@ -67,6 +68,18 @@ function simulate(model::MyJumpHiddenMarkovModel, number_of_steps::Int64; number
     bottom_states = collect(1:min(N_tail, number_of_states));
     top_states = collect(max(1, number_of_states - N_tail + 1):number_of_states);
 
+    # the replay buffer holds the states of the last N_buffer days. Before day 1 we simulate ordinary days until the buffer has settled -
+    N_buffer = model.N_buffer;
+    p_replay = model.p_replay;
+    N_recall = model.N_recall;
+    shift = _replay_shift(model);
+    buffer = ones(Int64, N_buffer);
+    oldest = 1;
+    start_days = 0;
+    if (p_replay > 0.0)
+        start_days = ceil(Int64, 5 * N_buffer / (1.0 - p_replay));
+    end
+
     # main simulation loop -
     for p ∈ 1:number_of_paths
 
@@ -77,8 +90,26 @@ function simulate(model::MyJumpHiddenMarkovModel, number_of_steps::Int64; number
         else
             s = start;
         end
+        if (p_replay > 0.0)
+
+            # fill the buffer with draws from the stationary distribution, then run the ordinary days before day 1 -
+            for i ∈ 1:N_buffer
+                buffer[i] = rand(start_sampler);
+            end
+            z = s;
+            for _ ∈ 1:start_days
+                z = _ordinary_state(z, row_samplers, buffer, p_replay, N_recall);
+                oldest = _store_state!(buffer, oldest, z);
+            end
+
+            # day 1 follows those days, unless we were given a start state -
+            if (isnothing(start) == true)
+                s = _ordinary_state(z, row_samplers, buffer, p_replay, N_recall);
+            end
+        end
+        oldest = _store_state!(buffer, oldest, s);
         states[1, p] = s;
-        growth_rates[1, p] = sample_emission(model, s);
+        growth_rates[1, p] = sample_emission(model, s) - shift;
         episodes[1, p] = false;
 
         # days 2, 3, ... until the path is full -
@@ -99,10 +130,11 @@ function simulate(model::MyJumpHiddenMarkovModel, number_of_steps::Int64; number
                 K = rand(jump_length);
                 if (K == 0)
 
-                    # the episode has zero days, so today is an ordinary day: move using the transition matrix -
-                    s = rand(row_samplers[s]);
+                    # the episode has zero days, so today is an ordinary day: move using the transition matrix or the buffer -
+                    s = _ordinary_state(s, row_samplers, buffer, p_replay, N_recall);
+                    oldest = _store_state!(buffer, oldest, s);
                     states[t, p] = s;
-                    growth_rates[t, p] = sample_emission(model, s);
+                    growth_rates[t, p] = sample_emission(model, s) - shift;
                     episodes[t, p] = false;
                     t += 1;
                 else
@@ -120,18 +152,20 @@ function simulate(model::MyJumpHiddenMarkovModel, number_of_steps::Int64; number
                         else
                             s = rand(top_states);
                         end
+                        oldest = _store_state!(buffer, oldest, s);
                         states[t, p] = s;
-                        growth_rates[t, p] = sample_emission(model, s);
+                        growth_rates[t, p] = sample_emission(model, s) - shift;
                         episodes[t, p] = true;
                         t += 1;
                     end
                 end
             else
 
-                # ordinary day: move using the transition matrix -
-                s = rand(row_samplers[s]);
+                # ordinary day: move using the transition matrix or the buffer -
+                s = _ordinary_state(s, row_samplers, buffer, p_replay, N_recall);
+                oldest = _store_state!(buffer, oldest, s);
                 states[t, p] = s;
-                growth_rates[t, p] = sample_emission(model, s);
+                growth_rates[t, p] = sample_emission(model, s) - shift;
                 episodes[t, p] = false;
                 t += 1;
             end

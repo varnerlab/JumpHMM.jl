@@ -17,12 +17,13 @@ and unfinished episodes. For a chronological validation score, fit the model
 on the training prefix, pass the complete series, and sum just the validation
 days. Durations at least as long as the observed series are equivalent. On longer
 series the filter can use a shorter cutoff, assigning at most `duration_tolerance`
-of the Poisson probability to that cutoff from above it.
+of the Poisson probability to that cutoff from above it. The model must have `p_replay = 0.0`.
 """
 function episode_log_scores(model::MyJumpHiddenMarkovModel, growth_rates::AbstractVector{<:Real};
         ϵ::Real=model.ϵ, λ::Real=model.λ, duration_tolerance::Real=1e-12)
     isempty(growth_rates) && throw(ArgumentError("supply at least one growth rate"))
     all(isfinite, growth_rates) || throw(ArgumentError("growth rates must be finite"))
+    model.p_replay == 0 || throw(ArgumentError("the one-day scores do not follow a replay buffer. Set p_replay to 0.0 on a copy of the model"))
     0 <= ϵ <= 1 || throw(ArgumentError("trigger probability must lie in [0, 1]"))
     isfinite(λ) && λ >= 0 || throw(ArgumentError("mean duration must be finite and nonnegative"))
     0 < duration_tolerance < 1 || throw(ArgumentError("duration tolerance must lie in (0, 1)"))

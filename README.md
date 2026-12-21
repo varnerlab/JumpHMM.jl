@@ -3,9 +3,9 @@
 [![CI](https://github.com/varnerlab/JumpHMM.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/varnerlab/JumpHMM.jl/actions/workflows/CI.yml)
 [![Documentation](https://github.com/varnerlab/JumpHMM.jl/actions/workflows/documentation.yml/badge.svg)](https://varnerlab.github.io/JumpHMM.jl/dev/)
 
-JumpHMM.jl fits hidden Markov models to daily stock growth rates and simulates paths with or without jump episodes. For a portfolio, the default general factor model shares simulated market, economic and sector movements across stocks and draws each stock's residual separately. The manuscript describes the single-asset model and its multi-asset extension.
+JumpHMM.jl fits hidden Markov models to daily stock growth rates and simulates paths with or without a replay buffer and jump episodes. For a portfolio, the default general factor model shares simulated market, economic and sector movements across stocks and draws each stock's residual separately. The manuscript describes the single-asset model and its multi-asset extension.
 
-> Alswaidan, A. and Varner, J. D. *Variance-Corrected Multi-Asset Equity Simulation with Hybrid Hidden Markov Marginals*. [Current manuscript (PDF)](https://github.com/varnerlab/HMM-w-jumps-paper/blob/main/arxiv-paper/Paper_v1.pdf).
+> Alswaidan, A. and Varner, J. D. *A Hidden Markov Model with a Replay Buffer for Multi-Asset Equity Simulation*. [Current manuscript (PDF)](https://github.com/varnerlab/HMM-w-jumps-paper/blob/main/arxiv-paper/Paper_v1.pdf).
 
 ## Installation
 Install the package by running the following command in the Julia REPL:
@@ -50,7 +50,16 @@ paths = JumpHMM.simulate(tuned_model, length(g[751:end]); number_of_paths = 100,
 
 The grid search chooses episode frequency and mean duration together. For each setting, `tune` calculates the squared errors in clustering and excess kurtosis within each path that contains an episode, then averages the combined scores. The independent draws in `paths` can include paths without episodes. Their `episodes` flags identify the groups. To compare the observed and simulated clustering and excess kurtosis for 100 episode-containing paths at the later horizon, use `JumpHMM.episode_fit_score(tuned_model, g[751:end]; seed=15661)`.
 
-The [documentation](https://varnerlab.github.io/JumpHMM.jl/dev/) explains each step and the models of many assets.
+## Making calm and rough periods last
+
+A replay buffer gives the model a memory of its last few days. On an ordinary day, the model replays a random day of the buffer with probability `p_replay`, and turns it up or down at random. By default the recall is perfect, and the replayed day takes the stored state. With `N_recall` above zero, the replayed day lands within `N_recall` states of the stored state, so a calm stretch holds small moves of different sizes. The `tune_replay` function chooses the buffer length and the replay probability from the volatility clustering of the training data. We tune the buffer without jump episodes and simulate from the result:
+
+```julia
+replay_model = JumpHMM.tune_replay(model, training; seed = 5660)
+replay_paths = JumpHMM.simulate(replay_model, length(g[751:end]); number_of_paths = 100, seed = 15661)
+```
+
+The buffer is off by default. The [replay guide](https://varnerlab.github.io/JumpHMM.jl/dev/replay/) explains the three settings, and the [documentation](https://varnerlab.github.io/JumpHMM.jl/dev/) explains each step and the models of many assets.
 
 ## Simulating several stocks
 
@@ -59,11 +68,12 @@ The default portfolio fits the market, any supplied economic factors and all sec
 ```julia
 portfolio = JumpHMM.build(JumpHMM.MyPortfolioModel, (
     prices = prices, tickers = tickers, market = "SPY", sector = labels,
-    economic_factors = x, number_of_states = 100, ν = 5.0))
+    economic_factors = x, number_of_states = 100, ν = 5.0,
+    replay = true, reversal = true))
 markets = JumpHMM.simulate(portfolio, 252; number_of_paths = 10, seed = 5660)
 ```
 
-The [general factor guide](https://varnerlab.github.io/JumpHMM.jl/dev/general_factor/) describes the factor ordering, reduced models and price paths.
+The key `replay = true` tunes a replay buffer for every factor and every stock residual, and `reversal = true` lets each series give back part of its recent moves. Both keys are `false` by default. The [general factor guide](https://varnerlab.github.io/JumpHMM.jl/dev/general_factor/) describes the factor ordering, reduced models and price paths.
 
 ## Disclaimer and Risks
 __This content is offered solely for training and informational purposes__. No offer or solicitation to buy or sell securities or derivative products or any investment or trading advice or strategy is made, given, or endorsed by the teaching team.

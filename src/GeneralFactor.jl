@@ -34,10 +34,10 @@ function sample_dependence(model::MyGeneralFactorModel, days::Int; seed::Union{N
     states = zeros(Int, size(Z))
     episodes = falses(size(Z))
     for j in axes(Z, 2)
-        path = simulate(model.factor_models[j], days; number_of_paths = 1)
-        Z[:, j] = path.growth_rates[:, 1]
-        states[:, j] = path.states[:, 1]
-        episodes[:, j] = path.episodes[:, 1]
+        path = _generator_path(model.factor_models[j], model.factor_reversals[j], days)
+        Z[:, j] = path.growth_rates
+        states[:, j] = path.states
+        episodes[:, j] = path.episodes
     end
     factors = Z * model.A' .+ model.μ'
 
@@ -46,9 +46,9 @@ function sample_dependence(model::MyGeneralFactorModel, days::Int; seed::Union{N
     own_episodes = falses(days, assets)
     for i in axes(U, 2)
         if !isnothing(model.own_models[i])
-            path = simulate(model.own_models[i], days; number_of_paths = 1)
-            U[:, i] = path.growth_rates[:, 1]
-            own_episodes[:, i] = path.episodes[:, 1]
+            path = _generator_path(model.own_models[i], model.own_reversals[i], days)
+            U[:, i] = path.growth_rates
+            own_episodes[:, i] = path.episodes
         end
     end
     loadings = vcat(model.Θ[2:end, :], model.Δ)
@@ -62,6 +62,29 @@ function sample_dependence(model::MyGeneralFactorModel, days::Int; seed::Union{N
     end
     return (G = G, U = U, factors = factors, factor_states = states, factor_episodes = episodes,
         own_episodes = own_episodes, prices = prices)
+end
+
+# Draw one path of a factor coordinate or a stock-specific residual. With a reversal model, the generator
+# draws shocks, and some days before day one are simulated and dropped so that the running total has settled.
+function _generator_path(generator, reversal, days)
+    if isnothing(reversal)
+        path = simulate(generator, days; number_of_paths = 1)
+        return (growth_rates = path.growth_rates[:, 1], states = path.states[:, 1], episodes = path.episodes[:, 1])
+    end
+    dropped = _reversal_start_days(reversal)
+    path = simulate(generator, dropped + days; number_of_paths = 1)
+    growth_rates = add_reversal(reversal, path.growth_rates[:, 1])
+    kept = dropped+1:dropped+days
+    return (growth_rates = growth_rates[kept], states = path.states[kept, 1], episodes = path.episodes[kept, 1])
+end
+
+# The training series that a generator describes: the observed series, or its shocks if it has a reversal model.
+function _generator_series(series, reversal)
+    observed = filter(isfinite, series)
+    if isnothing(reversal)
+        return observed
+    end
+    return remove_reversal(reversal, observed)
 end
 
 # Leading NaNs mark the period before an asset enters the panel. Refuse gaps after entry:

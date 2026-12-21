@@ -1,8 +1,8 @@
 # JumpHMM.jl
 
-JumpHMM.jl fits hidden Markov models to daily stock growth rates and simulates paths with or without jump episodes. For a portfolio, the default general factor model shares simulated market, economic and sector movements across stocks and draws each stock's residual separately. The manuscript describes the single-asset model and its multi-asset extension.
+JumpHMM.jl fits hidden Markov models to daily stock growth rates and simulates paths with or without a replay buffer and jump episodes. For a portfolio, the default general factor model shares simulated market, economic and sector movements across stocks and draws each stock's residual separately. The manuscript describes the single-asset model and its multi-asset extension.
 
-> Alswaidan, A. and Varner, J. D. *Variance-Corrected Multi-Asset Equity Simulation with Hybrid Hidden Markov Marginals*. [Current manuscript (PDF)](https://github.com/varnerlab/HMM-w-jumps-paper/blob/main/arxiv-paper/Paper_v1.pdf).
+> Alswaidan, A. and Varner, J. D. *A Hidden Markov Model with a Replay Buffer for Multi-Asset Equity Simulation*. [Current manuscript (PDF)](https://github.com/varnerlab/HMM-w-jumps-paper/blob/main/arxiv-paper/Paper_v1.pdf).
 
 ## Growth rates
 We model growth rates, not share prices. The growth rate of a share price ``S`` over one time step ``\Delta t``, in years, is
@@ -22,7 +22,7 @@ Three empirical features of daily stock growth rates motivate the model.
 - __Little linear autocorrelation:__ The growth rate on one day says almost nothing about the growth rate on the next day.
 - __Volatility clustering:__ Large moves tend to follow large moves. The autocorrelation of the absolute growth rate stays positive for many days.
 
-In the SPY study, paths without jumps reproduced much of the observed tail weight but showed less persistent volatility than the training data. Raising the probability or mean duration of a jump episode can change both features. The [tuning guide](tuning.md) explains how to measure the trade-off on simulated paths.
+In the SPY study, paths without a replay buffer or jump episodes reproduced much of the observed tail weight but lost most of their volatility clustering within a week. A [replay buffer](replay.md) makes calm and rough periods last. A [jump episode](jump_episodes.md) forces a run of large moves, for example for a stress scenario. The [reversal model](reversal.md) lets a path give back part of its recent moves.
 
 ## Installation
 Install the package by running the following command in the Julia REPL:

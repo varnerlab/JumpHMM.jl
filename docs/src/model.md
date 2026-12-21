@@ -9,7 +9,7 @@ The [`MyJumpHiddenMarkovModel`](@ref) type holds a hidden Markov model of the da
 ## The hidden Markov model
 On each day ``t``, the asset is in one of ``N`` states, ``s_t \in \{1, \dots, N\}``, where ``N`` is `number_of_states`. The states are ordered by growth rate. State ``1`` holds the most negative growth rates, and state ``N`` holds the most positive ones.
 
-The state on the next day depends only on the state today. The entry ``T_{ij}`` of the transition matrix ``T`` is the probability of moving from state ``i`` today to state ``j`` tomorrow.
+Without a replay buffer, the state on the next day depends only on the state today. The entry ``T_{ij}`` of the transition matrix ``T`` is the probability of moving from state ``i`` today to state ``j`` tomorrow.
 
 In state ``k``, the model emits the growth rate
 
@@ -17,7 +17,7 @@ In state ``k``, the model emits the growth rate
 g_t = \mu_k + \sigma_k\, \xi_t
 ```
 
-where ``\mu_k`` is the location of state ``k`` (1/year), ``\sigma_k`` is its scale (1/year), and ``\xi_t`` is a draw from a Student-t distribution with ``\nu`` degrees of freedom. A smaller ``\nu`` gives heavier tails. The jump settings `ϵ`, `λ`, `p_neg`, and `N_tail` are stored in the same model, and the [Jump Episodes](jump_episodes.md) page explains them.
+where ``\mu_k`` is the location of state ``k`` (1/year), ``\sigma_k`` is its scale (1/year), and ``\xi_t`` is a draw from a Student-t distribution with ``\nu`` degrees of freedom. A smaller ``\nu`` gives heavier tails. The jump settings `ϵ`, `λ`, `p_neg`, and `N_tail` are stored in the same model, and the [Jump Episodes](jump_episodes.md) page explains them. The [Replay Buffer](replay.md) page explains the replay settings `N_buffer`, `p_replay`, and `N_recall`, which give the model a memory of the most recent days.
 
 ## How build estimates the model
 The [`build`](@ref build(::Type{MyJumpHiddenMarkovModel}, ::NamedTuple)) function estimates the model from the growth rates in five steps:
@@ -46,7 +46,10 @@ model = JumpHMM.build(JumpHMM.MyJumpHiddenMarkovModel, (
     p_neg = 0.52,             # the probability that an episode day is in the negative tail (default 0.52)
     N_tail = 5,               # the number of states in each tail that an episode day can reach (default 5)
     Δt = 1/252,               # the time step of the growth rates, in years (default 1/252)
-    min_obs = 2               # the fewest growth rates a state needs to use its own emission (default 2)
+    min_obs = 2,              # the fewest growth rates a state needs to use its own emission (default 2)
+    N_buffer = 10,            # the length of the replay buffer, in trading days (default 10)
+    p_replay = 0.0,           # the probability that an ordinary day replays a day of the buffer (default 0.0)
+    N_recall = 0              # the recall error, in states (default 0, perfect recall)
 ));
 ```
 
@@ -74,6 +77,7 @@ The fields of a [`MyJumpHiddenMarkovModel`](@ref) are:
 | `ν` | The degrees of freedom of the Student-t emissions |
 | `ϵ`, `λ`, `p_neg`, `N_tail` | The jump settings, explained on the [Jump Episodes](jump_episodes.md) page |
 | `Δt` | The time step of the growth rates, in years |
+| `N_buffer`, `p_replay`, `N_recall` | The replay settings, explained on the [Replay Buffer](replay.md) page |
 
 ## Changing a fitted model
 The fields of a fitted model can be set by hand. Set the jump settings `ϵ`, `λ`, `p_neg`, and `N_tail` on a copy, so that the fitted model stays as it is:

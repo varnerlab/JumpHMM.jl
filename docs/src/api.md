@@ -35,10 +35,23 @@ stationary_distribution
 estimate_emissions
 sample_emission
 simulate(::MyJumpHiddenMarkovModel, ::Int64)
+tune_replay
+replay_distribution
 episode_acf_grid
 episode_fit_score
 episode_log_scores
 tune(::MyJumpHiddenMarkovModel, ::Array{Float64,1})
+```
+
+## Reversal
+
+```@docs
+MyReversalModel
+build(::Type{MyReversalModel}, ::NamedTuple)
+variance_ratio
+estimate_reversal
+remove_reversal
+add_reversal
 ```
 
 ## Validation
