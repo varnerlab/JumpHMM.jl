@@ -1,8 +1,10 @@
 """
     wasserstein_distance(x::Array{Float64,1}, y::Array{Float64,1}) -> Float64
 
-Compute the Wasserstein-1 distance between two samples. If the samples have the same length, we sort both and take the mean absolute
-difference. Otherwise, we compare the two samples at the same number of evenly spaced quantiles.
+Compute the Wasserstein-1 distance between two nonempty, finite samples.
+Each observation carries an equal share of its own sample's mass. Match this
+mass in sorted order and sum the mass moved times the distance moved.
+For equal sample sizes this is the mean absolute difference of the sorted values.
 
 ### Arguments
 - `x::Array{Float64,1}`: The first sample
@@ -18,39 +20,103 @@ d = JumpHMM.wasserstein_distance([0.1, -0.2, 0.3], [0.0, 0.2, 0.4]);
 """
 function wasserstein_distance(x::Array{Float64,1}, y::Array{Float64,1})::Float64
 
-    # sort both samples -
-    sx = sort(x);
-    sy = sort(y);
+    # Sort each sample once, keeping the input order intact -
+    _check_samples(x, y)
+    sx = sort(x)
+    sy = sort(y)
 
-    # same length: compare the sorted values one by one -
-    if (length(sx) == length(sy))
-        return mean(abs.(sx .- sy));
+    # Equal-size samples pair observation by observation, as in the original calculation -
+    if length(sx) == length(sy)
+        distance = mean(abs.(sx .- sy))
+
+        # A finite average can have an overflowing sum or an overflowing individual gap -
+        if isfinite(distance)
+            return distance
+        end
     end
 
-    # different lengths: compare the two samples at the same number of evenly spaced quantiles -
-    number_of_quantiles = max(length(sx), length(sy));
-    probabilities = range(0, 1, length = number_of_quantiles);
-    qx = Array{Float64,1}(undef, number_of_quantiles);
-    qy = Array{Float64,1}(undef, number_of_quantiles);
-    for (i, p) ∈ enumerate(probabilities)
-        qx[i] = quantile(sx, p);
-        qy[i] = quantile(sy, p);
+    # With subnormal gaps, weighting each gap can round every contribution to zero -
+    largest = max(abs(sx[1]), abs(sx[end]), abs(sy[1]), abs(sy[end]))
+
+    # Accumulate subnormal contributions at higher precision.
+    if largest < floatmin(Float64)
+        return Float64(_transport_cost(big.(sx), big.(sy)))
     end
-    return mean(abs.(qx .- qy));
+
+    # Widen the arithmetic if an individual gap overflows -
+    distance = _transport_cost(sx, sy)
+
+    # Recompute only distances that exceeded the working range.
+    if !isfinite(distance)
+        return Float64(_transport_cost(big.(sx), big.(sy)))
+    end
+    return distance
+end
+
+"""
+    _transport_cost(x, y)
+
+Integrate the absolute difference of two empirical quantile functions.
+The samples must be in increasing order.
+"""
+function _transport_cost(x::Vector{T}, y::Vector{T}) where T <: AbstractFloat
+
+    # In units of 1/(n*m), every x has m units of mass and every y has n -
+    n = Int128(length(x))
+    m = Int128(length(y))
+    total = T(n * m) # the product of two array lengths fits in Int128
+    i = j = 1
+    used = Int128(0)
+    distance = zero(T)
+
+    # Pair each shared interval of mass exactly once -
+    while i <= n && j <= m
+        right_x = i * m
+        right_y = j * n
+        stop = min(right_x, right_y)
+        weight = T(stop - used) / total
+        distance += weight * abs(x[i] - y[j])
+        used = stop
+
+        # Advance both samples when their cumulative masses coincide -
+        if right_x == stop
+            i += 1
+        end
+
+        # Move to the next y when this observation has no mass left -
+        if right_y == stop
+            j += 1
+        end
+    end
+    return distance
+end
+
+"""
+    _check_samples(x, y)
+
+Require two empirical distributions with at least one finite observation each
+and no missing or infinite values.
+"""
+function _check_samples(x::Array{Float64,1}, y::Array{Float64,1})
+
+    # Check both arguments before sorting or taking extrema -
+    if isempty(x) || isempty(y) || !all(isfinite, x) || !all(isfinite, y)
+        throw(ArgumentError("x and y must be nonempty samples of finite values"))
+    end
 end
 
 """
     hellinger_distance(x::Array{Float64,1}, y::Array{Float64,1}) -> Float64
 
 Compute the Hellinger distance between two samples. We split the range from the smallest to the largest value of both samples into
-equal-width bins, count the values of each sample in each bin, and scale each count to a probability. Every value is counted: a value
-`v` falls in bin `floor((v - lo) / (hi - lo) * number_of_bins) + 1`, where `lo` and `hi` are the smallest and largest values, and the
-largest value falls in the last bin. The number of bins is the larger of `30` and the square root of the size of the larger sample.
+equal-width bins, count the values of each sample in each bin, and scale each count to a probability.
+Every interior edge belongs to the bin on its right. The last bin includes the largest value.
+Use at least 30 bins, rounding the square root of the larger sample size to the nearest integer.
 If both samples hold only the same single value, the distance is `0.0`.
 
 ### Arguments
-- `x::Array{Float64,1}`: The first sample, with at least one value
-- `y::Array{Float64,1}`: The second sample, with at least one value
+- `x::Array{Float64,1}`: The first sample, nonempty with finite values
+- `y::Array{Float64,1}`: The second sample, nonempty with finite values
 
 ### Returns
 - `Float64`: The Hellinger distance between `x` and `y`, from `0.0` for the same bin probabilities to `1.0` for samples with no bin in common
@@ -62,10 +128,8 @@ d = JumpHMM.hellinger_distance([0.1, -0.2, 0.3], [0.0, 0.2, 0.4]);
 """
 function hellinger_distance(x::Array{Float64,1}, y::Array{Float64,1})::Float64
 
-    # check: each sample has at least one value -
-    if (isempty(x) == true || isempty(y) == true)
-        throw(ArgumentError("hellinger_distance needs at least one value in each sample, got $(length(x)) and $(length(y))"));
-    end
+    # Ensure both samples have finite extrema -
+    _check_samples(x, y)
 
     # the range that covers both samples -
     lowest = min(minimum(x), minimum(y));
@@ -79,24 +143,30 @@ function hellinger_distance(x::Array{Float64,1}, y::Array{Float64,1})::Float64
     # the number of equal-width bins between the smallest and the largest value -
     number_of_bins = max(30, round(Int, sqrt(max(length(x), length(y)))));
 
-    # count the values of x in each bin. The largest value would land one bin past the end, so it goes in the last bin -
-    counts_x = zeros(Int64, number_of_bins);
-    for i ∈ eachindex(x)
-        k = floor(Int64, (x[i] - lowest) / (highest - lowest) * number_of_bins) + 1;
-        if (k > number_of_bins)
-            k = number_of_bins;
-        end
-        counts_x[k] += 1;
+    # Widen the edges when the span overflows or neighboring edges could round to the same value -
+    span = highest - lowest
+
+    # Use wider edges when adjacent bins would round to the same value.
+    if !isfinite(span) || span <= number_of_bins * max(eps(lowest), eps(highest))
+        edges = collect(range(big(lowest), big(highest); length = number_of_bins + 1))
+    else
+        edges = collect(range(lowest, highest; length = number_of_bins + 1))
     end
 
-    # count the values of y in each bin, the same way -
-    counts_y = zeros(Int64, number_of_bins);
-    for i ∈ eachindex(y)
-        k = floor(Int64, (y[i] - lowest) / (highest - lowest) * number_of_bins) + 1;
-        if (k > number_of_bins)
-            k = number_of_bins;
-        end
-        counts_y[k] += 1;
+    # Both samples use the same rounded edges and include the maximum in the final bin -
+    counts_x = zeros(Int64, number_of_bins)
+    counts_y = zeros(Int64, number_of_bins)
+
+    # Count observations of the first sample, including the upper endpoint.
+    for value in x
+        k = min(searchsortedlast(edges, value; lt = <), number_of_bins)
+        counts_x[k] += 1
+    end
+
+    # The numeric comparison treats both signs of zero as the same edge -
+    for value in y
+        k = min(searchsortedlast(edges, value; lt = <), number_of_bins)
+        counts_y[k] += 1
     end
 
     # scale each count to a probability -
@@ -108,24 +178,72 @@ function hellinger_distance(x::Array{Float64,1}, y::Array{Float64,1})::Float64
 end
 
 """
+    _check_significance(α)
+
+Check the cutoff shared by the single-asset and portfolio diagnostics.
+"""
+function _check_significance(α::Float64)
+
+    # Reject undefined probabilities before any paths are simulated -
+    if !(0 < α < 1)
+        throw(ArgumentError("α must be strictly between 0 and 1"))
+    end
+end
+
+"""
+    _ad_pvalue(x, y, first_test)
+
+Use the first path's Anderson-Darling normalization for another pair of the
+same sizes. Only the pooled ranks and the modified statistic depend on the
+observations. Keep the same asymptotic p-value calculation as HypothesisTests.
+"""
+function _ad_pvalue(x::Array{Float64,1}, y::Array{Float64,1}, first_test::KSampleADTest)::Float64
+
+    # HypothesisTests 0.11 exposes its tie-adjusted rank calculation through adkvals -
+    if !isdefined(HypothesisTests, :adkvals) || !hasproperty(first_test, :sizes) ||
+        !hasproperty(first_test, :σ) || !hasproperty(first_test, :n) || first_test.sizes != [length(x), length(y)]
+        return pvalue(KSampleADTest(x, y))
+    end
+
+    # Recompute the tie-adjusted statistic on this path's observations -
+    pooled = vcat(x, y)
+    levels = unique!(sort!(copy(pooled)))
+
+    # If a future version changes the internal interface, use the public constructor -
+    if !applicable(HypothesisTests.adkvals, levels, first_test.n, (x, y)) ||
+        !applicable(KSampleADTest, 2, first_test.n, first_test.σ, 0.0, true, 0, pooled, first_test.sizes)
+        return pvalue(KSampleADTest(x, y))
+    end
+    _, modified = HypothesisTests.adkvals(levels, first_test.n, (x, y))
+
+    # The normalization depends only on sample sizes and is the expensive double sum -
+    test = KSampleADTest(2, first_test.n, first_test.σ, modified, true, 0, pooled, first_test.sizes)
+    return pvalue(test)
+end
+
+"""
     validate(model::MyJumpHiddenMarkovModel, growth_rates::Array{Float64,1}; number_of_paths::Int64 = 1000, α::Float64 = 0.05,
         acf_lags::Int64 = 25, seed::Union{Int64,Nothing} = nothing) -> MyValidationReportModel
 
 Simulate paths from the model and compare each path with the data. For each path, we compute the Kolmogorov-Smirnov and Anderson-Darling
 p-values, the Wasserstein and Hellinger distances, the mean absolute error in the autocorrelation of the absolute growth rates, and the
 excess kurtosis. Each path has as many days as `growth_rates`.
+The two p-values use independent-sample reference distributions. When days
+are serially dependent, treat the pass rates as descriptive diagnostics.
+For inference, simulate the null with matching dependence and repeat any fitting
+performed on the reference data.
 
 ### Arguments
 - `model::MyJumpHiddenMarkovModel`: The model to validate
-- `growth_rates::Array{Float64,1}`: The growth rates of the data, for example from `excess_growth_rates`
+- `growth_rates::Array{Float64,1}`: At least two finite growth rates with varying magnitudes
 
 ### Returns
 - `MyValidationReportModel`: The results for each path, and their summaries over the paths
 
 ### Optional Arguments
 - `number_of_paths::Int64`: The number of paths to simulate, at least `1`. Default: `1000`
-- `α::Float64`: The significance level of the tests. A path passes a test if its p-value is above `α`. Default: `0.05`
-- `acf_lags::Int64`: The number of lags of the autocorrelation. We shorten it if the data is too short. Default: `25`
+- `α::Float64`: A diagnostic cutoff strictly between zero and one. A path passes a test if its p-value is above `α`. Default: `0.05`
+- `acf_lags::Int64`: The positive number of lags of the autocorrelation. We shorten it if the data is too short. Default: `25`
 - `seed::Union{Int64,Nothing}`: The seed of the global random number generator. If `nothing`, the generator is not reseeded. Default: `nothing`
 
 ### Example
@@ -137,6 +255,19 @@ report = JumpHMM.validate(model, G; number_of_paths = 20, seed = 9);
 function validate(model::MyJumpHiddenMarkovModel, growth_rates::Array{Float64,1}; number_of_paths::Int64 = 1000,
     α::Float64 = 0.05, acf_lags::Int64 = 25, seed::Union{Int64,Nothing} = nothing)::MyValidationReportModel
 
+    # Check both the diagnostic cutoff and the lag count before simulation -
+    _check_significance(α)
+
+    # Require at least one lag for the comparison.
+    if acf_lags < 1
+        throw(ArgumentError("acf_lags must be positive"))
+    end
+
+    # The observed history must contain a lag-one pair -
+    if length(growth_rates) < 2
+        throw(ArgumentError("growth_rates must have at least two observations"))
+    end
+
     # check the number of paths -
     if (number_of_paths < 1)
         throw(ArgumentError("number_of_paths must be at least 1, got $(number_of_paths)"));
@@ -146,8 +277,7 @@ function validate(model::MyJumpHiddenMarkovModel, growth_rates::Array{Float64,1}
     number_of_steps = length(growth_rates);
     acf_lags = min(acf_lags, number_of_steps - 1);
     lags = collect(1:acf_lags);
-    acf_emp = autocor(abs.(growth_rates), lags);
-    kurtosis_emp = kurtosis(growth_rates);
+    acf_emp, kurtosis_emp = _score_statistics(growth_rates, lags, "growth_rates")
 
     # simulate the paths; path i is column i -
     paths = simulate(model, number_of_steps; number_of_paths = number_of_paths, seed = seed);
@@ -160,22 +290,31 @@ function validate(model::MyJumpHiddenMarkovModel, growth_rates::Array{Float64,1}
     acf_mae = Array{Float64,1}(undef, number_of_paths);
     kurtosis_sim = Array{Float64,1}(undef, number_of_paths);
 
+    # The first path supplies the Anderson-Darling normalization for this validation run -
+    first_test = nothing
+
     # main loop - compare each path with the data -
     for i ∈ 1:number_of_paths
         simulated_growth_rates = paths.growth_rates[:, i];
 
-        # the two-sample tests -
-        ks_pvalue[i] = pvalue(ApproximateTwoSampleKSTest(growth_rates, simulated_growth_rates));
-        ad_pvalue[i] = pvalue(KSampleADTest(growth_rates, simulated_growth_rates));
+        # Reject unusable simulations before comparing distributions -
+        acf_sim, kurtosis_sim[i] = _score_statistics(simulated_growth_rates, lags, "simulated path $i")
+        acf_mae[i] = mean(abs.(acf_emp .- acf_sim))
+
+        # Compute the largest gap between the two empirical distributions -
+        ks_pvalue[i] = pvalue(ApproximateTwoSampleKSTest(growth_rates, simulated_growth_rates))
+
+        # Reuse the first path's size-dependent Anderson-Darling normalization -
+        if i == 1
+            first_test = KSampleADTest(growth_rates, simulated_growth_rates)
+            ad_pvalue[i] = pvalue(first_test)
+        else
+            ad_pvalue[i] = _ad_pvalue(growth_rates, simulated_growth_rates, first_test)
+        end
 
         # the distances -
         wasserstein[i] = wasserstein_distance(growth_rates, simulated_growth_rates);
         hellinger[i] = hellinger_distance(growth_rates, simulated_growth_rates);
-
-        # the error in the autocorrelation of the absolute growth rates, and the kurtosis -
-        acf_sim = autocor(abs.(simulated_growth_rates), lags);
-        acf_mae[i] = mean(abs.(acf_emp .- acf_sim));
-        kurtosis_sim[i] = kurtosis(simulated_growth_rates);
     end
 
     # summarize - add the values one at a time in path order, then divide by the number of paths.

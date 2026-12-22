@@ -7,7 +7,7 @@ using HypothesisTests
 using DataFrames
 using Random
 import PDMats
-import SpecialFunctions: loggamma
+import SpecialFunctions: loggamma, logbeta
 
 # load my codes -
 include(joinpath(@__DIR__, "Types.jl"));

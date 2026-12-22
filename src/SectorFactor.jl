@@ -5,7 +5,7 @@ Compute the weight `a = 1 - 2^(-1/h)` of an exponential moving average with half
 After `h` days, a shock keeps half of its weight in the average.
 
 ### Arguments
-- `h::Float64`: The half-life, in trading days. Must be above `0`
+- `h::Float64`: The finite positive half-life, in trading days
 
 ### Returns
 - `Float64`: The weight `a` of the newest value in the moving average
@@ -18,8 +18,8 @@ a = JumpHMM.ema_rate(126.0);
 function ema_rate(h::Float64)::Float64
 
     # check: the half-life is positive -
-    if (h > 0) == false
-        throw(ArgumentError("the half-life h = $(h) must be positive"));
+    if !isfinite(h) || h <= 0.0
+        throw(ArgumentError("the half-life h = $(h) must be finite and positive"));
     end
 
     # return -
@@ -36,8 +36,8 @@ The drift is proportional to `k`.
 
 ### Arguments
 - `z::Array{Float64,1}`: The standard normal shocks, one per day
-- `h::Float64`: The half-life of the drift, in trading days. Must be above `0`
-- `k::Float64`: The drift scale. A value of `0.0` gives a drift of zero
+- `h::Float64`: The finite positive half-life of the drift, in trading days
+- `k::Float64`: The finite nonnegative drift scale. A value of `0.0` gives a drift of zero
 
 ### Returns
 - `Array{Float64,1}`: The drift on each day. The array has the length of `z`
@@ -49,7 +49,12 @@ x = JumpHMM.drift_path(randn(252), 126.0, 0.3);
 """
 function drift_path(z::Array{Float64,1}, h::Float64, k::Float64)::Array{Float64,1}
 
-    # initialize -
+    # Each drift scale multiplies standard normal shocks.
+    if !isfinite(k) || k < 0.0
+        throw(ArgumentError("drift scale k must be finite and nonnegative"));
+    end
+
+    # Initialize the moving average.
     a = ema_rate(h);
     x = zeros(Float64, length(z));
 
@@ -76,8 +81,8 @@ end
 Compute the stationary variance `k^2 a/(2 - a)` of `drift_path` with half-life `h` and scale `k`, where `a = ema_rate(h)`.
 
 ### Arguments
-- `h::Float64`: The half-life of the drift, in trading days. Must be above `0`
-- `k::Float64`: The drift scale
+- `h::Float64`: The finite positive half-life of the drift, in trading days
+- `k::Float64`: The finite nonnegative drift scale
 
 ### Returns
 - `Float64`: The variance of the drift on any day
@@ -89,7 +94,12 @@ v = JumpHMM.drift_variance(126.0, 0.3);
 """
 function drift_variance(h::Float64, k::Float64)::Float64
 
-    # the weight of the moving average -
+    # Reject the same scales as the path generator.
+    if !isfinite(k) || k < 0.0
+        throw(ArgumentError("drift scale k must be finite and nonnegative"));
+    end
+
+    # The half-life determines the weight of the newest shock.
     a = ema_rate(h);
 
     # return -
@@ -394,14 +404,11 @@ end
     own_scale(σ²_own::Float64, σ²_u::Float64, σ²_drift::Float64; ticker::String = "") -> Float64
 
 Compute the scale `ψ` of the own draw of one asset: `ψ^2 = (σ²_own - σ²_drift) / σ²_u`, with `σ²_own` and `σ²_u` from `own_variances`.
-The drift variance `σ²_drift` is the variance that a drifting `β` adds to the residual of the asset: `drift_variance(β_halflife, β_scale)` times the
-variance of the market growth rate. The drift variance is zero for a fixed `β`.
+The independent, mean-zero drift of `β` adds its variance times the market's second moment to the residual variance.
+We estimate that cost as `drift_variance(β_halflife, β_scale) * (σ²_m + μ_m^2)`. It vanishes for a fixed `β`.
 
-The single-index residual comes from a fit with a fixed `β`. That residual already holds the movement of the stock's actual `β` over time. We subtract
-`σ²_drift`, so that the synthetic drift does not add that variance a second time. Then the drift, sector, and own terms together
-carry the variance of the residual. The scale `ψ` also differs from `1`, because the sector factor averages the residuals of its assets,
-asset `i` included. As a result, part of the leftover residual of asset `i` still moves with the sector factor. Independent draws lose that
-shared part, and `ψ` puts that variance back. We throw an `ArgumentError` (naming `ticker`) when the variance of the drift fills the whole own variance.
+The sector, drift and scaled own terms together reproduce the fitted residual variance when the independent generators
+reproduce the fitted sector and own variances and market second moment. The drift must leave positive variance for the own term.
 
 ### Arguments
 - `σ²_own::Float64`: The residual variance left to the own term
@@ -421,14 +428,57 @@ shared part, and `ψ` puts that variance back. We throw an `ArgumentError` (nami
 """
 function own_scale(σ²_own::Float64, σ²_u::Float64, σ²_drift::Float64; ticker::String = "")::Float64
 
+    # The denominator must be positive and all variances must be representable.
+    if !isfinite(σ²_own) || !isfinite(σ²_u) || σ²_u <= 0 || !isfinite(σ²_drift) || σ²_drift < 0
+        throw(ArgumentError("asset $(ticker) needs finite variances, positive σ²_u and nonnegative σ²_drift"));
+    end
+
     # check: the drift leaves some variance to the own draw -
     room = σ²_own - σ²_drift;
     if room <= 0
         throw(ArgumentError("asset $(ticker): the β drift's variance $(σ²_drift) fills the own variance $(σ²_own)"));
     end
 
-    # return -
-    return sqrt(room / σ²_u);
+    # Check the scale before it can enter a simulated growth rate.
+    ψ = sqrt(room / σ²_u);
+
+    # Reject a scale lost to underflow or overflow.
+    if !isfinite(ψ) || ψ == 0.0
+        throw(ArgumentError("the own scale for asset $(ticker) is outside the positive Float64 range"));
+    end
+
+    # Return the scale for this asset.
+    return ψ;
+end
+
+"""
+    _check_sector_drift(β_halflife, β_scale, number_of_assets)
+
+Check that the drift has a finite positive half-life and one finite nonnegative scale per asset.
+"""
+function _check_sector_drift(β_halflife::Float64, β_scale::Array{Float64,1}, number_of_assets::Int64)::Nothing
+
+    # A positive half-life sets the exponential decay.
+    if !isfinite(β_halflife) || β_halflife <= 0.0
+        throw(ArgumentError("β_halflife must be finite and positive"));
+    end
+
+    # Each asset must have its own drift setting.
+    if length(β_scale) != number_of_assets
+        throw(ArgumentError("β_scale must have $(number_of_assets) entries"));
+    end
+
+    # Negative scales would reverse the sign of the specified shocks.
+    for i ∈ eachindex(β_scale)
+
+        # Check each value before calculating its variance.
+        if !isfinite(β_scale[i]) || β_scale[i] < 0
+            throw(ArgumentError("β_scale[$(i)] must be finite and nonnegative"));
+        end
+    end
+
+    # The drift parameters are valid for all assets.
+    return nothing;
 end
 
 """
@@ -457,11 +507,12 @@ function own_scales(model::MySectorFactorModel; β_halflife::Float64 = model.β_
 
     # initialize -
     number_of_assets = length(model.tickers);
+    _check_sector_drift(β_halflife, β_scale, number_of_assets);
     ψ = zeros(Float64, number_of_assets);
 
     # main loop: the variance the drift adds to each asset, then the scale of its own draw -
     for i ∈ 1:number_of_assets
-        σ²_drift = drift_variance(β_halflife, β_scale[i]) * model.σ²_m;
+        σ²_drift = drift_variance(β_halflife, β_scale[i]) * (model.σ²_m + model.μ_m^2); # second moment of the market
         ψ[i] = own_scale(model.σ²_own[i], model.σ²_u[i], σ²_drift; ticker = model.tickers[i]);
     end
 
@@ -516,8 +567,44 @@ function sample_draws(model::MySectorFactorModel, number_of_steps::Int64; seed::
         throw(ArgumentError("the seeds stay apart only for fewer than 10^4 assets and sectors"));
     end
 
-    # the market path, seeded with seed -
-    market_path = simulate(model.market_model, number_of_steps; number_of_paths = 1, seed = seed);
+    # Path zero selects the original public seed convention.
+    return _sector_draws(model, number_of_steps, seed, 0);
+end
+
+"""
+    _sector_seed(seed, path, layer, index)
+
+Identify each portfolio stream by the full parent seed, path, layer and component.
+A direct call to `sample_draws` uses path zero and its historical integer seeds.
+"""
+function _sector_seed(seed::Int64, path::Int64, layer::Int64, index::Int64)
+
+    # A fixed number of words keeps different path and component identifiers distinct.
+    if path > 0
+        return UInt64[reinterpret(UInt64, seed), path, layer, index]; # keep the sign bit of the parent seed
+    end
+
+    # Direct draws use their original market and drift seeds.
+    if layer == 0
+        return seed;
+    elseif layer == 3
+        return 3 * 10^12 + seed;
+    end
+
+    # Layers one and two have separate ranges for sector and asset generators.
+    return layer * 10^12 + 10^4 * seed + index;
+end
+
+"""
+    _sector_draws(model, number_of_steps, seed, path)
+
+Draw the market, sectors, asset residuals and drift shocks for one joint path.
+"""
+function _sector_draws(model::MySectorFactorModel, number_of_steps::Int64, seed::Int64, path::Int64)::NamedTuple
+
+    # The market is common to all assets on this path.
+    Random.seed!(Random.default_rng(), _sector_seed(seed, path, 0, 0)); # layer zero identifies the market
+    market_path = simulate(model.market_model, number_of_steps; number_of_paths = 1);
 
     # initialize -
     number_of_sectors = length(model.sectors);
@@ -525,23 +612,28 @@ function sample_draws(model::MySectorFactorModel, number_of_steps::Int64; seed::
     F = zeros(Float64, number_of_steps, number_of_sectors);
     sector_episodes = fill(false, number_of_steps, number_of_sectors);
 
-    # one path of each sector model: sector s uses the seed 10^12 + 10^4 * seed + s -
+    # Draw one path for each sector.
     for s ∈ 1:number_of_sectors
-        sector_path = simulate(model.sector_models[s], number_of_steps; number_of_paths = 1,
-            seed = 10^12 + 10^4 * seed + s);
+
+        # Stocks in the same sector share the same factor and episode flags.
+        Random.seed!(Random.default_rng(), _sector_seed(seed, path, 1, s)); # layer one identifies sectors
+        sector_path = simulate(model.sector_models[s], number_of_steps; number_of_paths = 1);
         F[:, s] = sector_path.growth_rates[:, 1];
         sector_episodes[:, s] = sector_path.episodes[:, 1];
     end
 
     # the standard normal shocks of the drift of β, from their own random number generator -
-    Z = randn(Xoshiro(3 * 10^12 + seed), number_of_steps, number_of_assets);
+    drift_rng = Xoshiro(_sector_seed(seed, path, 3, 0)); # layer three supplies the matrix of drift shocks
+    Z = randn(drift_rng, number_of_steps, number_of_assets);
 
-    # one path of each own model: asset j uses the seed 2 * 10^12 + 10^4 * seed + j -
+    # Draw the remaining growth rate of each asset.
     E = zeros(Float64, number_of_steps, number_of_assets);
     own_episodes = fill(false, number_of_steps, number_of_assets);
     for j ∈ 1:number_of_assets
-        own_path = simulate(model.own_models[j], number_of_steps; number_of_paths = 1,
-            seed = 2 * 10^12 + 10^4 * seed + j);
+
+        # Each stock has its own residual stream.
+        Random.seed!(Random.default_rng(), _sector_seed(seed, path, 2, j)); # layer two identifies asset residuals
+        own_path = simulate(model.own_models[j], number_of_steps; number_of_paths = 1);
         E[:, j] = own_path.growth_rates[:, 1];
         own_episodes[:, j] = own_path.episodes[:, 1];
     end
@@ -586,8 +678,10 @@ function compose_name(α::Array{Float64,1}, β::Array{Float64,1}, δ::Float64, g
     if length(α) != T || length(β) != T || length(f) != T || length(ε) != T
         throw(ArgumentError("α, β, g_m, f and ε must share one length; got $(length(α)), $(length(β)), $(T), $(length(f)), $(length(ε))"));
     end
-    if (ψ >= 0) == false
-        throw(ArgumentError("ψ must be non-negative; got $(ψ)"));
+
+    # Reject invalid coefficients before they contaminate a composed path.
+    if !isfinite(ψ) || ψ < 0 || !isfinite(δ) || !all(isfinite, α) || !all(isfinite, β)
+        throw(ArgumentError("α, β, δ and ψ must be finite and ψ nonnegative"));
     end
 
     # compose the growth rate of each day -
@@ -654,7 +748,7 @@ function compose_name(model::MySectorFactorModel, draws::NamedTuple, j::Int64; �
     β = model.β[j] .+ drift_path(draws.Z[:, j], β_halflife, β_scale_j);
 
     # the scale of the own draw under this drift -
-    σ²_drift = drift_variance(β_halflife, β_scale_j) * model.σ²_m;
+    σ²_drift = drift_variance(β_halflife, β_scale_j) * (model.σ²_m + model.μ_m^2); # second moment of the market
     ψ = own_scale(model.σ²_own[j], model.σ²_u[j], σ²_drift; ticker = model.tickers[j]);
 
     # compose the market, sector, and own draws of asset j -
@@ -667,8 +761,9 @@ end
 
 Compose the growth rates of every asset of one path from its `draws` (`sample_draws`), with the intercepts, the `β` and its drift,
 the sector loadings, and the own scales of `model`. The same draws and model always give the same result.
-Because we read only the keys `g_m`, `episodes`, `F`, `sector_episodes`, `E`, `own_episodes`, and `Z`, `draws` can mix the parts of
-different draws, for example the market from one draw and the sectors from another.
+You can combine the market from one draw with the sectors from another. Every layer must cover the same dates.
+The sector matrices need one column per sector, and the residual and drift matrices need one column per asset.
+The market state vector `m_states` is optional.
 
 ### Arguments
 - `model::MySectorFactorModel`: The sector factor model
@@ -688,10 +783,34 @@ universe = JumpHMM.compose(model, draws);
 """
 function compose(model::MySectorFactorModel, draws::NamedTuple)::NamedTuple
 
-    # check: the draws have one column per asset -
-    (number_of_steps, number_of_assets) = size(draws.E);
-    if number_of_assets != length(model.tickers)
-        throw(ArgumentError("draws have $(number_of_assets) assets but the model has $(length(model.tickers))"));
+    # Each market series must span exactly the dates used for composition.
+    number_of_steps = length(draws.g_m);
+    number_of_assets = length(model.tickers);
+
+    # The market has one flag for each simulated day.
+    if size(draws.g_m) != (number_of_steps,) || size(draws.episodes) != (number_of_steps,)
+        throw(ArgumentError("g_m and episodes must be vectors covering the same dates"));
+    end
+
+    # Market states are optional when draws are assembled from different paths.
+    if haskey(draws, :m_states) && size(draws.m_states) != (number_of_steps,)
+        throw(ArgumentError("m_states must have one state per market date"));
+    end
+
+    # Reject singleton flag dimensions before broadcasting can repeat an episode.
+    sector_shape = (number_of_steps, length(model.sectors));
+
+    # Both sector layers must use the fitted sector count.
+    if size(draws.F) != sector_shape || size(draws.sector_episodes) != sector_shape
+        throw(ArgumentError("F and sector_episodes must have shape $(sector_shape)"));
+    end
+
+    # Each asset needs a residual, episode flag and drift shock on every market date.
+    asset_shape = (number_of_steps, number_of_assets);
+
+    # All stock layers must share dates and asset columns.
+    if size(draws.E) != asset_shape || size(draws.own_episodes) != asset_shape || size(draws.Z) != asset_shape
+        throw(ArgumentError("E, own_episodes and Z must have shape $(asset_shape)"));
     end
 
     # initialize -
@@ -745,20 +864,12 @@ function with_parameters(model::MySectorFactorModel; α::Array{Float64,1} = mode
 
     # check: one α and one drift scale per asset, a positive half-life, and no negative drift scale -
     number_of_assets = length(model.tickers);
-    if length(α) != number_of_assets
-        throw(ArgumentError("α has $(length(α)) entries but there are $(number_of_assets) assets"));
+
+    # Check one finite intercept per stock.
+    if length(α) != number_of_assets || !all(isfinite, α)
+        throw(ArgumentError("α must have one finite intercept for each of the $(number_of_assets) assets"));
     end
-    if length(β_scale) != number_of_assets
-        throw(ArgumentError("β_scale has $(length(β_scale)) entries but there are $(number_of_assets) assets"));
-    end
-    if (β_halflife > 0) == false
-        throw(ArgumentError("β_halflife must be positive, got $(β_halflife)"));
-    end
-    for i ∈ eachindex(β_scale)
-        if (β_scale[i] >= 0) == false
-            throw(ArgumentError("β_scale entries must be ≥ 0, got $(β_scale[i]) at position $(i)"));
-        end
-    end
+    _check_sector_drift(β_halflife, β_scale, number_of_assets);
 
     # build an empty model -
     m = MySectorFactorModel();
@@ -774,6 +885,7 @@ function with_parameters(model::MySectorFactorModel; α::Array{Float64,1} = mode
     m.σ²_own = model.σ²_own;
     m.σ²_u = model.σ²_u;
     m.σ²_m = model.σ²_m;
+    m.μ_m = model.μ_m;
 
     # the new parameters: copies of the given intercepts and drift scales, and the new half-life -
     m.α = copy(α);

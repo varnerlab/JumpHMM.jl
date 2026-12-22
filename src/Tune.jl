@@ -1,6 +1,68 @@
 """
+    _score_rates(series, name)
+
+Check the data used in a scale-free statistic and promote small integers and
+low-precision inputs before taking magnitudes or fourth powers. Change units
+only for extreme scales, leaving room for the fourth power and its sum.
+"""
+function _score_rates(series::AbstractVector{<:Real}, name::String)
+
+    # Two observations are needed even at lag one -
+    if length(series) < 2
+        throw(ArgumentError("$name must have at least two observations"))
+    end
+
+    # Check the converted values before calculating a mean or a magnitude -
+    rates = series
+
+    # Widen inputs before taking absolute values or fourth powers.
+    if eltype(series) != Float64
+        rates = Float64.(series)
+    end
+
+    # A nonfinite path would contaminate every average that uses it -
+    if !all(isfinite, rates)
+        throw(ArgumentError("$name must contain only finite growth rates"))
+    end
+
+    # Check variation directly because the computed mean of a constant series can differ from each entry -
+    smallest, largest = extrema(abs, rates)
+
+    # Identical magnitudes have no defined correlation.
+    if smallest == largest
+        throw(ArgumentError("$name must have varying absolute growth rates"))
+    end
+
+    # Rescale extreme inputs before squaring and taking fourth powers -
+    if largest < 1e-50 || largest > 1e50
+        return rates ./ largest
+    end
+    return rates
+end
+
+"""
+    _score_statistics(series, lags, name)
+
+Return the magnitude autocorrelation and excess kurtosis for a target or a
+simulated path. Reject undefined values before they enter a score or a report.
+"""
+function _score_statistics(series::Array{Float64,1}, lags::Array{Int64,1}, name::String)
+
+    # Measure persistence on magnitudes and tail weight on signed rates -
+    rates = _score_rates(series, name)
+    curve = autocor(abs.(rates), lags)
+    excess = kurtosis(rates)
+
+    # Both statistics must be defined, even if the kurtosis weight is zero -
+    if !all(isfinite, curve) || !isfinite(excess)
+        throw(ArgumentError("$name has undefined autocorrelation or kurtosis"))
+    end
+    return curve, excess
+end
+
+"""
     _score_candidate(paths::NamedTuple, acf_observed::Array{Float64,1}, κ_observed::Float64,
-        lags::Array{Int64,1}, w_κ::Float64) -> Tuple{Float64,Int64}
+        lags::Array{Int64,1}, w_κ::Float64; candidate = "candidate") -> Tuple{Float64,Int64}
 
 Score the simulated paths of one candidate (ϵ, λ) pair against the data. Only paths with at least one jump episode day are scored.
 The score of a path is the sum of the squared differences between the autocorrelation of the absolute growth rates in the data
@@ -16,15 +78,19 @@ and in the path, plus `w_κ` times the squared difference between the excess kur
 ### Returns
 - `Tuple{Float64,Int64}`: The sum of the scores of the scored paths, and the number of paths that were scored
 
+### Optional Arguments
+- `candidate`: The jump settings used to identify a failed simulation
+
 ### Example
 ```julia
+import StatsBase
 paths = JumpHMM.simulate(model, 252; number_of_paths = 20, seed = 5660);
 lags = collect(1:25);
 (total_score, number_scored) = JumpHMM._score_candidate(paths, StatsBase.autocor(abs.(G), lags), StatsBase.kurtosis(G), lags, 0.20);
 ```
 """
 function _score_candidate(paths::NamedTuple, acf_observed::Array{Float64,1}, κ_observed::Float64,
-    lags::Array{Int64,1}, w_κ::Float64)::Tuple{Float64,Int64}
+    lags::Array{Int64,1}, w_κ::Float64; candidate::String = "candidate")::Tuple{Float64,Int64}
 
     # initialize -
     number_of_paths = size(paths.growth_rates, 2);
@@ -39,8 +105,7 @@ function _score_candidate(paths::NamedTuple, acf_observed::Array{Float64,1}, κ_
             g = paths.growth_rates[:, p];
 
             # the autocorrelation of the absolute growth rates, and the kurtosis, of this path -
-            acf_simulated = autocor(abs.(g), lags);
-            κ_simulated = kurtosis(g);
+            acf_simulated, κ_simulated = _score_statistics(g, lags, "$candidate path $p");
 
             # the squared error at each lag -
             squared_errors = Array{Float64,1}(undef, length(lags));
@@ -53,6 +118,11 @@ function _score_candidate(paths::NamedTuple, acf_observed::Array{Float64,1}, κ_
             κ_error = w_κ * (κ_observed - κ_simulated)^2;
             total_score += acf_error + κ_error;
             number_scored += 1;
+
+            # An overflowing loss is different from a grid with no episode days -
+            if !isfinite(total_score)
+                throw(ArgumentError("$candidate path $p produced a nonfinite total score"))
+            end
         end
     end
 
@@ -73,20 +143,20 @@ and return the first pair of the grid. Before any simulation, we check that ever
 
 ### Arguments
 - `model::MyJumpHiddenMarkovModel`: The model to tune. We copy it, and we do not change it
-- `growth_rates::Array{Float64,1}`: The growth rates of the data, for example from `excess_growth_rates`
+- `growth_rates::Array{Float64,1}`: At least two finite growth rates with varying magnitudes
 
 ### Returns
-- `MyJumpHiddenMarkovModel`: A copy of `model` with the best `ϵ` and `λ`, and with `p_neg` and `N_tail` set to the arguments
+- `MyJumpHiddenMarkovModel`: A copy of `model` with the best `ϵ` and `λ`, and with the supplied `p_neg` and effective `N_tail`
 
 ### Optional Arguments
 - `ϵ_range`: The candidate values of `ϵ`, the probability that a jump episode starts on a given day. Each value is between `0` and `1`. Default: `range(1e-4, 2.5e-2, length = 20)`
-- `λ_range`: The candidate values of `λ`, the mean of the Poisson episode length, in trading days. Each value is above `0`. Default: `range(10.0, 160.0, length = 16)`
+- `λ_range`: The candidate values of `λ`, the mean of the Poisson episode length, in trading days. Each value is finite and above `0`. Default: `range(10.0, 160.0, length = 16)`
 - `number_of_paths::Int64`: The number of paths to simulate for each pair, at least `1`. Default: `200`
-- `number_of_steps::Int64`: The number of days in each path. If `0`, we use the number of days in `growth_rates`. Default: `0`
-- `w_κ::Float64`: The weight of the kurtosis error in the score. Default: `0.20`
+- `number_of_steps::Int64`: The number of days in each path, at least two. If `0`, we use the number of days in `growth_rates`. Default: `0`
+- `w_κ::Float64`: The finite, nonnegative weight of the kurtosis error in the score. Default: `0.20`
 - `p_neg::Float64`: The probability that a day of a jump episode is in the negative tail, between `0` and `1`. Default: `model.p_neg`
-- `N_tail::Int64`: The number of states in each tail that a jump episode can reach, at least `1`. Default: `model.N_tail`
-- `acf_lags::Int64`: The number of lags of the autocorrelation. We shorten it if the paths or the data are too short. Default: `25`
+- `N_tail::Int64`: The number of states in each tail that a jump episode can reach, at least `1` and capped at the state count. Default: `model.N_tail`
+- `acf_lags::Int64`: The positive number of lags of the autocorrelation. We shorten it if the paths or the data are too short. Default: `25`
 - `seed::Union{Int64,Nothing}`: The seed of the global random number generator. If `nothing`, the generator is not reseeded. Default: `nothing`
 
 ### Example
@@ -111,20 +181,45 @@ function tune(model::MyJumpHiddenMarkovModel, growth_rates::Array{Float64,1}; ϵ
     if (N_tail >= 1) == false
         throw(ArgumentError("N_tail must be at least 1, got $(N_tail)"));
     end
+
+    # Use the same effective tail width as the single-asset builder -
+    N_tail = min(N_tail, model.number_of_states)
+
+    # Materialize each candidate list once so a single-use iterator survives validation -
+    ϵ_range = collect(ϵ_range)
+    λ_range = collect(λ_range)
+
+    # Require a trigger candidate before consulting the fallback.
+    if isempty(ϵ_range)
+        throw(ArgumentError("ϵ_range must contain at least one candidate"))
+    end
+
+    # Each probability needs at least one duration candidate -
+    if isempty(λ_range)
+        throw(ArgumentError("λ_range must contain at least one candidate"))
+    end
+
+    # A negative penalty would reward a worse fit -
+    if !isfinite(w_κ) || w_κ < 0
+        throw(ArgumentError("w_κ must be finite and nonnegative"))
+    end
+
+    # Check every probability before drawing any paths -
     for ϵ_candidate ∈ ϵ_range
-        if (ϵ_candidate >= 0.0 && ϵ_candidate <= 1.0) == false
+
+        # Check the supplied value before conversion -
+        if !(ϵ_candidate isa Real && 0 <= ϵ_candidate <= 1)
             throw(ArgumentError("every value of ϵ_range must be between 0 and 1, got $(ϵ_candidate)"));
         end
     end
-    for λ_candidate ∈ λ_range
-        if (λ_candidate > 0.0) == false
-            throw(ArgumentError("every value of λ_range must be greater than 0, got $(λ_candidate)"));
-        end
-    end
 
-    # seed the global random number generator, if we were given a seed -
-    if (isnothing(seed) == false)
-        Random.seed!(seed);
+    # Require representable, positive Poisson means -
+    for λ_candidate ∈ λ_range
+
+        # The model stores the mean as a Float64 -
+        if !(λ_candidate isa Real && isfinite(Float64(λ_candidate)) && Float64(λ_candidate) > 0.0)
+            throw(ArgumentError("every value of λ_range must be finite and greater than 0, got $(λ_candidate)"));
+        end
     end
 
     # simulate as many days as the data has, unless we were told otherwise -
@@ -132,13 +227,32 @@ function tune(model::MyJumpHiddenMarkovModel, growth_rates::Array{Float64,1}; ϵ
         number_of_steps = length(growth_rates);
     end
 
+    # Check the observed and requested horizons independently -
+    if length(growth_rates) < 2
+        throw(ArgumentError("growth_rates must have at least two observations"))
+    end
+
+    # A one-day path has no lag-one pair -
+    if number_of_steps < 2
+        throw(ArgumentError("number_of_steps must be zero or at least two"))
+    end
+
+    # Require a nonempty set of lags -
+    if acf_lags < 1
+        throw(ArgumentError("acf_lags must be positive"))
+    end
+
     # the autocorrelation needs fewer lags than there are days -
     acf_lags = min(acf_lags, min(length(growth_rates), number_of_steps) - 1);
     lags = collect(1:acf_lags);
 
     # what the data looks like: autocorrelation of the absolute growth rates, and kurtosis -
-    acf_observed = autocor(abs.(growth_rates), lags);
-    κ_observed = kurtosis(growth_rates);
+    acf_observed, κ_observed = _score_statistics(growth_rates, lags, "growth_rates")
+
+    # Seed only after the target and grid have passed all checks -
+    if !isnothing(seed)
+        Random.seed!(seed)
+    end
 
     # initialize: until a pair scores, the best pair is the first pair of the grid -
     best_score = Inf;
@@ -158,7 +272,8 @@ function tune(model::MyJumpHiddenMarkovModel, growth_rates::Array{Float64,1}; ϵ
 
             # simulate paths from the candidate, and score the paths that have a jump episode -
             paths = simulate(candidate, number_of_steps; number_of_paths = number_of_paths);
-            (total_score, number_scored) = _score_candidate(paths, acf_observed, κ_observed, lags, w_κ);
+            (total_score, number_scored) = _score_candidate(paths, acf_observed, κ_observed, lags, w_κ;
+                candidate = "ϵ=$ϵ_candidate, λ=$λ_candidate");
 
             # keep this pair if its mean score is the lowest so far -
             if (number_scored > 0)

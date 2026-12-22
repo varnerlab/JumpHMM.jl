@@ -1,4 +1,4 @@
-@testset "sector portfolio equals 0.4.1" begin
+@testset "sector portfolio with current and 0.4.1 path seeds" begin
     P = inputs["prices"]
     tickers = inputs["tickers"]
 
@@ -18,21 +18,42 @@
     # seeded with 4 * 10^12 + i, as the 0.4.1 reference was built -
     ε_center = old_own_centers(dep.own_models, 20_000, 4 * 10^12)
 
-    # the simulated matrices, one set for each ticker, the market included. Version 0.6.0 no longer subtracts ε_center,
-    # so each asset path is the 0.4.1 path plus ψ_j ε_center[j]. The market paths are unchanged -
+    # Reproduce the old path identifiers to check each frozen market and stock trajectory.
+    old_seeds = JumpHMM.StatsBase.sample(Xoshiro(16), 0:(10^8 - 1), 3; replace = false)
     paths = JumpHMM.simulate(pt, 300; number_of_paths = 3, seed = 16)
     @test sort(collect(keys(paths))) == sort(tickers)
-    for ticker ∈ tickers
-        reference_growth_rates = reference["portfolio/simulate/" * ticker * "/growth_rates"]
-        j = asset_position(dep.tickers, ticker)
-        if j == 0
-            @test paths[ticker].growth_rates == reference_growth_rates
-        else
-            shift = fill(dep.ψ[j] * ε_center[j], size(reference_growth_rates, 2))
-            @test centered_columns_match(paths[ticker].growth_rates, reference_growth_rates, ones(length(shift)), shift)
+
+    # Reconstruct each historical path at its original seed.
+    for p ∈ 1:3
+
+        # Compare historical market states and episode flags with the original references.
+        original = JumpHMM.sample_dependence(dep, 300; seed = old_seeds[p])
+        market = "portfolio/simulate/SPY/"
+        @test original.g_m == reference[market * "growth_rates"][:, p]
+        @test original.m_states == reference[market * "states"][:, p]
+        @test original.episodes == reference[market * "episodes"][:, p]
+
+        # The portfolio now uses all bits of the parent seed and the path number.
+        draws = JumpHMM._sector_draws(dep, 300, 16, p)
+        current = JumpHMM.compose(dep, draws)
+        @test paths["SPY"].growth_rates[:, p] == draws.g_m
+        @test paths["SPY"].states[:, p] == draws.m_states
+        @test paths["SPY"].episodes[:, p] == draws.episodes
+
+        # Compare each ticker with both the historical and current trajectory.
+        for (j, ticker) ∈ enumerate(dep.tickers)
+
+            # Version 0.6.0 stopped subtracting the simulated mean of each own series.
+            prefix = "portfolio/simulate/" * ticker * "/"
+            old = reference[prefix * "growth_rates"][:, p]
+            @test isapprox(original.G[:, j], old .+ dep.ψ[j] * ε_center[j]; atol = 1e-10, rtol = 0.0)
+            @test original.name_episodes[:, j] == reference[prefix * "episodes"][:, p]
+
+            # Verify each portfolio output against the independently composed current path.
+            @test paths[ticker].growth_rates[:, p] == current.G[:, j]
+            @test paths[ticker].episodes[:, p] == current.name_episodes[:, j]
+            @test paths[ticker].states[:, p] == reference[prefix * "states"][:, p]
         end
-        @test paths[ticker].states == reference["portfolio/simulate/" * ticker * "/states"]
-        @test paths[ticker].episodes == reference["portfolio/simulate/" * ticker * "/episodes"]
     end
 end
 
@@ -109,15 +130,16 @@ end
     end
 end
 
-@testset "hybrid portfolio of the market and one stock equals 0.4.1" begin
+@testset "hybrid portfolio of the market and one stock with the location correction" begin
     P = inputs["prices"][:, 1:2]
     tickers = inputs["tickers"][1:2]
 
     # the hybrid model on its own -
     h = JumpHMM.build(JumpHMM.MyHybridSingleIndexDependenceModel, (
         tickers = tickers, prices = P, market = "SPY", number_of_states = 20, ν = 5.0))
+    shift = hybrid_location_shift(h, 100, 5, 1)
     Random.seed!(5)
-    @test JumpHMM.sample_dependence(h, 100) == reference["hybrid_one/sample"]
+    @test isapprox(JumpHMM.sample_dependence(h, 100), reference["hybrid_one/sample"] .- shift; atol = 1e-10, rtol = 0.0)
 
     # the same model in a portfolio -
     p = JumpHMM.build(JumpHMM.MyPortfolioModel, (
@@ -125,7 +147,8 @@ end
         number_of_states = 20, ν = 5.0))
     paths = JumpHMM.simulate(p, 100; number_of_paths = 2, seed = 6)
     prefix = "hybrid_one/portfolio/simulate/" * tickers[2]
-    @test paths[tickers[2]].growth_rates == reference[prefix * "/growth_rates"]
+    shifts = hybrid_location_shift(h, 100, 6, 2)' # one shift per path column
+    @test isapprox(paths[tickers[2]].growth_rates, reference[prefix * "/growth_rates"] .- shifts; atol = 1e-10, rtol = 0.0)
     @test paths[tickers[2]].states == reference[prefix * "/states"]
     @test paths[tickers[2]].episodes == reference[prefix * "/episodes"]
 end

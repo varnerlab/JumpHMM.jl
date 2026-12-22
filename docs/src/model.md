@@ -9,7 +9,7 @@ The [`MyJumpHiddenMarkovModel`](@ref) type holds a hidden Markov model of the da
 ## The hidden Markov model
 On each day ``t``, the asset is in one of ``N`` states, ``s_t \in \{1, \dots, N\}``, where ``N`` is `number_of_states`. The states are ordered by growth rate. State ``1`` holds the most negative growth rates, and state ``N`` holds the most positive ones.
 
-Without a replay buffer, the state on the next day depends only on the state today. The entry ``T_{ij}`` of the transition matrix ``T`` is the probability of moving from state ``i`` today to state ``j`` tomorrow.
+For an ordinary chain without replay or jumps, tomorrow's state depends only on today's state. With jump episodes, the Markov state also includes the number of forced days remaining. The entry ``T_{ij}`` of the ordinary transition matrix ``T`` gives the probability of moving from state ``i`` to state ``j`` on a step that uses this matrix.
 
 In state ``k``, the model emits the growth rate
 
@@ -17,7 +17,7 @@ In state ``k``, the model emits the growth rate
 g_t = \mu_k + \sigma_k\, \xi_t
 ```
 
-where ``\mu_k`` is the location of state ``k`` (1/year), ``\sigma_k`` is its scale (1/year), and ``\xi_t`` is a draw from a Student-t distribution with ``\nu`` degrees of freedom. A smaller ``\nu`` gives heavier tails. The jump settings `ϵ`, `λ`, `p_neg`, and `N_tail` are stored in the same model, and the [Jump Episodes](jump_episodes.md) page explains them. The [Replay Buffer](replay.md) page explains the replay settings `N_buffer`, `p_replay`, and `N_recall`, which give the model a memory of the most recent days.
+where ``\mu_k`` is the location of state ``k`` (1/year), ``\sigma_k`` is its scale (1/year), and ``\xi_t`` is a draw from a Student-t distribution with ``\nu`` degrees of freedom. A smaller ``\nu`` gives heavier tails. At very small degrees of freedom a draw can exceed the range of `Float64`. The sampler reports that event and stops to avoid biasing the tails by redrawing. The jump settings `ϵ`, `λ`, `p_neg`, and `N_tail` are stored in the same model, and the [Jump Episodes](jump_episodes.md) page explains them. The [Replay Buffer](replay.md) page explains the replay settings `N_buffer`, `p_replay`, and `N_recall`, which give the model a memory of the most recent days.
 
 ## How build estimates the model
 The [`build`](@ref build(::Type{MyJumpHiddenMarkovModel}, ::NamedTuple)) function estimates the model from the growth rates in five steps:

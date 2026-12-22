@@ -1,11 +1,11 @@
 """
     replay_distribution(model::MyJumpHiddenMarkovModel) -> Array{Float64,1}
 
-Compute the long-run fraction of ordinary days that a model with a replay buffer spends in each state. A replayed day starts from the
-state of a random day of the buffer, moves at most `N_recall` states away, and is turned up or down at random. In the long run the shares
-are the stationary distribution of the matrix `p_replay * R * (I + M) / 2 + (1 - p_replay) * T`, where `T` is the transition matrix, `R`
-moves a stored state to each state that it can be recalled as, and `M` moves each state `k` to its mirror state
-`number_of_states + 1 - k`. A model with `p_replay = 0.0` returns its stationary distribution.
+Compute the long-run state shares conditional on an ordinary day. A forced tail
+day can be the previous day or an older day in the buffer. The calculation
+averages over the lengths of those episodes. With jumps disabled the shares
+solve the balance equation of the ordinary transition and replay mixture.
+With both mechanisms disabled they equal the stationary distribution of the chain.
 
 ### Arguments
 - `model::MyJumpHiddenMarkovModel`: The model
@@ -21,42 +21,86 @@ share = JumpHMM.replay_distribution(model);
 """
 function replay_distribution(model::MyJumpHiddenMarkovModel)::Array{Float64,1}
 
-    # initialize -
-    number_of_states = model.number_of_states;
-    p_replay = model.p_replay;
-    N_recall = model.N_recall;
-    if (p_replay == 0.0)
-        return copy(model.stationary);
+    # Use the ordinary state law for the comparison without replay.
+    return _ordinary_shares(model, model.p_replay)
+end
+
+"""Find the state distribution conditional on an ordinary day at a given replay probability."""
+function _ordinary_shares(model, p_replay)
+
+    # Without episodes or replay the ordinary transition matrix is sufficient.
+    number_of_states = model.number_of_states
+    N_recall = model.N_recall
+
+    # Reuse the fitted chain when neither mechanism changes the state.
+    if p_replay == 0 && (model.ϵ == 0 || model.λ == 0)
+        return copy(model.stationary)
     end
 
-    # an ordinary day comes from the transition matrix with probability 1 - p_replay -
-    T = (1.0 - p_replay) .* model.transition;
+    # Separate the transition and replay kernels so they can use different histories.
+    T = (1.0 - p_replay) .* model.transition
+    R = zeros(number_of_states, number_of_states)
 
     # a replayed day takes each state within N_recall of the stored state, or its mirror state, with equal probability -
     p_state = p_replay / (2 * (2 * N_recall + 1));
     for k ∈ 1:number_of_states
         for step ∈ -N_recall:N_recall
             j = _recalled_state(k, step, number_of_states);
-            T[k, j] += p_state;
-            T[k, number_of_states + 1 - j] += p_state;
+            R[k, j] += p_state;
+            R[k, number_of_states + 1 - j] += p_state; # mirror the recalled state
         end
     end
 
-    # return -
-    return stationary_distribution(T);
+    # At an eligible date the preceding block was one ordinary day or a positive episode.
+    if model.ϵ == 0 || model.λ == 0
+        return stationary_distribution(T + R)
+    end
+    duration = Poisson(model.λ)
+    ordinary = (1 - model.ϵ) + model.ϵ * exp(-model.λ)
+    tail = zeros(number_of_states)
+    width = min(model.N_tail, number_of_states)
+    tail[1:width] .+= model.p_neg / width
+    tail[end-width+1:end] .+= (1 - model.p_neg) / width # the two tails can overlap
+
+    # Count ordinary predecessors by looking back over independent blocks.
+    in_buffer = 1.0
+
+    # Only an active buffer needs the probabilities at older lags.
+    if p_replay > 0
+        lags = zeros(model.N_buffer)
+        lags[1] = ordinary
+        lengths = model.ϵ .* pdf.(duration, 1:model.N_buffer)
+
+        # An episode shorter than the lag leaves an earlier eligible date to inspect.
+        for j in 2:model.N_buffer
+            lags[j] = ordinary * lags[j-1]
+
+            # Skip a complete forced block and resume at its preceding eligible date.
+            for k in 1:(j-1)
+                lags[j] += lengths[k] * lags[j-k] # skip the k forced days
+            end
+        end
+        in_buffer = mean(lags)
+    end
+
+    # A forced predecessor has the tail law regardless of the last ordinary state.
+    kernel = ordinary .* T .+ in_buffer .* R
+    kernel .+= tail' * ((1 - ordinary) .* T .+ (1 - in_buffer) .* R)
+    return stationary_distribution(kernel)
 end
 
 """
     _replay_shift(model::MyJumpHiddenMarkovModel) -> Float64
 
-Compute how much a replay buffer changes the average growth rate. The mirror state of a small gain is a small loss of a different size, so
-replay changes the long-run share of each state, and the average growth rate moves with it. The `simulate` function subtracts the change.
+Subtract the change in ordinary-day location at the same jump settings. This
+preserves the stationary ordinary-day mean for Student-t emissions with ν > 1.
+For ν ≤ 1 the shift compares locations only because the mean does not exist.
 
 ### Arguments
 - `model::MyJumpHiddenMarkovModel`: The model
 
 ### Returns
-- `Float64`: The average growth rate with the buffer minus the average growth rate without the buffer. The value is `0.0` if `p_replay` is `0.0`
+- `Float64`: The difference in ordinary-day locations with and without the buffer. The value is `0.0` if `p_replay` is `0.0`
 
 ### Example
 ```julia
@@ -71,7 +115,7 @@ function _replay_shift(model::MyJumpHiddenMarkovModel)::Float64
     end
 
     # return -
-    return dot(replay_distribution(model), model.emission_μ) - dot(model.stationary, model.emission_μ);
+    return dot(replay_distribution(model), model.emission_μ) - dot(_ordinary_shares(model, 0.0), model.emission_μ);
 end
 
 """
@@ -202,6 +246,7 @@ from the row of the transition matrix for state `s`. With `p_replay = 0.0` we dr
 
 ### Example
 ```julia
+using Distributions: Categorical
 row_samplers = [Categorical(model.transition[s, :]) for s ∈ 1:model.number_of_states];
 s = JumpHMM._ordinary_state(1, row_samplers, [3, 50, 98], 0.8, 8);
 ```
@@ -242,7 +287,7 @@ so the buffer alone has to match the clustering. The score does not use the kurt
 - `p_range`: The candidate replay probabilities. Each value is at least `0` and below `1`. Default: `[0.0, 0.2, 0.4, 0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95]`
 - `number_of_paths::Int64`: The number of paths to simulate for each pair, at least `1`. Default: `40`
 - `acf_lags::Int64`: The number of lags of the autocorrelation. We shorten it if the data is too short. Default: `126`
-- `seed::Union{Int64,Nothing}`: The seed of the global random number generator. If `nothing`, the generator is not reseeded. Default: `nothing`
+- `seed::Union{Int64,Nothing}`: Each pair restarts from this seed. With `nothing`, successive pairs continue the same stream. Default: `nothing`
 
 ### Example
 ```julia
@@ -253,6 +298,11 @@ tuned = JumpHMM.tune_replay(model, G; seed = 5660);
 function tune_replay(model::MyJumpHiddenMarkovModel, growth_rates::Array{Float64,1}; N_range = [5, 10, 21, 42, 63, 126],
     p_range = [0.0, 0.2, 0.4, 0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95], number_of_paths::Int64 = 40, acf_lags::Int64 = 126,
     seed::Union{Int64,Nothing} = nothing)::MyJumpHiddenMarkovModel
+
+    # The autocorrelation target needs finite, varying magnitudes and positive lags.
+    if acf_lags < 1 || !all(isfinite, growth_rates) || allequal(abs.(growth_rates))
+        throw(ArgumentError("acf_lags must be positive and growth_rates must have finite, varying magnitudes"))
+    end
 
     # check the settings before any simulation. Each comparison is false for NaN, so a NaN value is rejected -
     if (number_of_paths < 1)
@@ -265,25 +315,32 @@ function tune_replay(model::MyJumpHiddenMarkovModel, growth_rates::Array{Float64
         throw(ArgumentError("N_range and p_range must each hold at least one value"));
     end
     for N_candidate ∈ N_range
-        if (N_candidate >= 1) == false
+        # Reject a fractional or unrepresentable buffer before the first draw.
+        if !(N_candidate isa Real && 1 <= N_candidate <= typemax(Int64) && isinteger(N_candidate))
             throw(ArgumentError("every value of N_range must be at least 1, got $(N_candidate)"));
         end
     end
     for p_candidate ∈ p_range
-        if (p_candidate >= 0.0 && p_candidate < 1.0) == false
+        # Check the probability after conversion to the model's storage type.
+        if !(p_candidate isa Real && 0 <= Float64(p_candidate) < 1)
             throw(ArgumentError("every value of p_range must be at least 0 and below 1, got $(p_candidate)"));
         end
     end
 
-    # seed the global random number generator, if we were given a seed -
-    if (isnothing(seed) == false)
-        Random.seed!(seed);
+    # Check the longest warm-up before any candidate can consume a draw.
+    if maximum(p_range) > 0
+        _warmup_count(Int64(maximum(N_range)), Float64(maximum(p_range)))
     end
 
     # the volatility clustering of the data: the autocorrelation of the absolute growth rates -
     number_of_steps = length(growth_rates);
     lags = collect(1:min(acf_lags, number_of_steps - 1));
     acf_observed = autocor(abs.(growth_rates), lags);
+
+    # Fail before simulation if the observed curve cannot be evaluated.
+    if !all(isfinite, acf_observed)
+        throw(ArgumentError("growth_rates give a nonfinite autocorrelation"))
+    end
 
     # initialize -
     best_score = Inf;
@@ -303,12 +360,17 @@ function tune_replay(model::MyJumpHiddenMarkovModel, growth_rates::Array{Float64
 
             # a copy of the model with this pair and without jump episodes -
             candidate = deepcopy(model);
-            candidate.N_buffer = Int64(N_candidate);
+            candidate.N_buffer = Int64(N_candidate)
+
+            # Give the single disabled case a grid-order-independent label.
+            if p_candidate == 0 && !isnothing(seed)
+                candidate.N_buffer = Int64(minimum(N_range))
+            end
             candidate.p_replay = Float64(p_candidate);
             candidate.ϵ = 0.0;
 
             # average the autocorrelation of the absolute growth rates over the paths -
-            paths = simulate(candidate, number_of_steps; number_of_paths = number_of_paths);
+            paths = simulate(candidate, number_of_steps; number_of_paths = number_of_paths, seed = seed);
             acf_simulated = zeros(length(lags));
             for p ∈ 1:number_of_paths
                 acf_simulated .+= autocor(abs.(paths.growth_rates[:, p]), lags) ./ number_of_paths;
@@ -316,12 +378,25 @@ function tune_replay(model::MyJumpHiddenMarkovModel, growth_rates::Array{Float64
 
             # keep this pair if its score is the lowest so far -
             score = mean(abs.(acf_simulated .- acf_observed));
-            if (score < best_score)
+            pair = (candidate.N_buffer, candidate.p_replay)
+
+            # Every simulated curve must define a score.
+            if !isfinite(score)
+                throw(ArgumentError("nonfinite simulated autocorrelation for replay settings $pair"))
+            end
+
+            # Break exact seeded ties by buffer length and then probability.
+            if score < best_score || (score == best_score && !isnothing(seed) && pair < (best_N, best_p))
                 best_score = score;
-                best_N = Int64(N_candidate);
+                best_N = candidate.N_buffer;
                 best_p = Float64(p_candidate);
             end
         end
+    end
+
+    # A search must have actually evaluated a finite score.
+    if !isfinite(best_score)
+        throw(ArgumentError("no replay candidate has a finite score"))
     end
 
     # return a copy of the model with the best pair -

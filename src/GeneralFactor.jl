@@ -72,6 +72,10 @@ function _generator_path(generator, reversal, days)
         return (growth_rates = path.growth_rates[:, 1], states = path.states[:, 1], episodes = path.episodes[:, 1])
     end
     dropped = _reversal_start_days(reversal)
+    # Guard the allocation against overflow when the two horizons are combined.
+    if dropped > typemax(Int) - days
+        throw(ArgumentError("reversal warm-up plus days exceeds the supported path length"))
+    end
     path = simulate(generator, dropped + days; number_of_paths = 1)
     growth_rates = add_reversal(reversal, path.growth_rates[:, 1])
     kept = dropped+1:dropped+days
@@ -144,4 +148,49 @@ function _available_sector_factors(E, labels, starts)
         F[:, s] ./= counts
     end
     return (; sectors, F)
+end
+
+"""Derive a reproducible tuning seed from the full base seed and generator index."""
+function _replay_seed(seed, index)
+
+    # An unseeded fit uses the current task's stream.
+    if isnothing(seed)
+        return nothing
+    end
+
+    # Encode both integers separately and mark the stream as replay calibration.
+    words = UInt64[0x7265706c61790001, reinterpret(UInt64, seed), UInt64(index)]
+    rng = Xoshiro(collect(reinterpret(UInt32, words)))
+    return Int((rand(rng, UInt64) >> 2) | (UInt64(1) << 62)) # reserve the high positive seed range
+end
+
+"""Compute the triangular mixing matrix and uncorrelated unit-variance coordinates."""
+function _whiten_factors(centered)
+
+    # QR avoids squaring the condition number in a covariance matrix.
+    days, columns = size(centered)
+
+    # Every column must supply an independent direction.
+    if rank(centered) != columns
+        throw(ArgumentError("centered factors must have full column rank"))
+    end
+    decomposition = qr(centered)
+    mixing = Matrix(decomposition.R') ./ sqrt(days - 1)
+    coordinates = Matrix(decomposition.Q) .* sqrt(days - 1)
+
+    # Match the positive diagonal of the Cholesky convention.
+    for j in 1:columns
+
+        # Flipping both columns preserves the reconstructed factor series.
+        if mixing[j, j] < 0
+            mixing[:, j] .*= -1
+            coordinates[:, j] .*= -1
+        end
+    end
+
+    # Reject a design for which even the orthogonal basis lost precision.
+    if !isapprox(cov(coordinates), I; atol = sqrt(eps(Float64)))
+        throw(ArgumentError("cannot reliably whiten the centered factors"))
+    end
+    return mixing, coordinates
 end

@@ -12,10 +12,10 @@ The emission density of state ``k`` at the growth rate ``g`` is
 f_k(g) = \frac{1}{\sigma_k}\, f_{\nu}\!\left(\frac{g - \mu_k}{\sigma_k}\right)
 ```
 
-where ``\mu_k`` and ``\sigma_k`` are the location and the scale of state ``k``, and ``f_{\nu}`` is the density of a Student-t distribution with ``\nu`` degrees of freedom. Each function works with logarithms, so that the product of many small probabilities does not round to zero. Each function also throws an `ArgumentError` for an empty array of growth rates.
+where ``\mu_k`` and ``\sigma_k`` are the location and the scale of state ``k``, and ``f_{\nu}`` is the density of a Student-t distribution with ``\nu`` degrees of freedom. Each function works with logarithms, so that the product of many small probabilities does not round to zero. Supply at least one growth rate. All three functions reject `NaN` observations with an `ArgumentError`.
 
 ## Most likely states
-The [`decode`](@ref) function finds the most likely sequence of states for the growth rates, with the Viterbi algorithm. It returns an `Array{Int64,1}` with the state of each day, from `1` to `number_of_states`.
+The [`decode`](@ref) function finds the most likely sequence of states for the growth rates, with the Viterbi algorithm. It returns an `Array{Int64,1}` with the state of each day, from `1` to `number_of_states`. If the observations admit no path, as with an infinite growth rate, `decode` throws an `ArgumentError`.
 
 ```julia
 states = JumpHMM.decode(model, g);   # the most likely state on each day
@@ -28,10 +28,10 @@ The [`forward_filter`](@ref) function computes the probability of each state on 
 probabilities = JumpHMM.forward_filter(model, g);   # days × states
 ```
 
-If every state gives a day a likelihood of zero, that day gets the same probability for every state.
+An unreachable state has probability zero. If no state can explain a day, the filter assigns equal probabilities to all states for that day and continues from those probabilities.
 
 ## Log-likelihood
-The [`log_likelihood`](@ref) function computes the log of the probability of the whole series of growth rates under the model, with the forward algorithm. It returns `-Inf` if every state gives some day a likelihood of zero.
+The [`log_likelihood`](@ref) function computes the log of the joint density of the observed growth rates with the forward algorithm. It returns `-Inf` if every state gives some day a likelihood of zero.
 
 ```julia
 ll = JumpHMM.log_likelihood(model, g);

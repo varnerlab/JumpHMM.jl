@@ -7,12 +7,12 @@ CurrentModule = JumpHMM
 The [`validate`](@ref validate(::MyJumpHiddenMarkovModel, ::Array{Float64,1})) function simulates paths from a model and compares each path with the growth rates of the data. Each path has as many days as the data. The result is a [`MyValidationReportModel`](@ref) that holds one value per path for each measure, and the summaries over the paths.
 
 ## Usage
-The comments give the default of each keyword:
+Supply at least two finite observations with varying absolute growth rates. The example uses the default path count, cutoff and lag count and sets a seed to make the result reproducible.
 
 ```julia
 report = JumpHMM.validate(tuned_model, g;
     number_of_paths = 1000,   # the number of simulated paths (default 1000)
-    α = 0.05,                 # the significance level of the tests (default 0.05)
+    α = 0.05,                 # the diagnostic cutoff (default 0.05)
     acf_lags = 25,            # the number of lags of the autocorrelation (default 25)
     seed = 5660               # the seed of the random number generator (default nothing)
 );
@@ -32,7 +32,11 @@ For each path, `validate` computes six measures:
 - __Autocorrelation error:__ The mean absolute difference between the autocorrelation of the absolute growth rate in the path and in the data, over the lags `1` to `acf_lags`, is in `acf_mae`.
 - __Excess kurtosis:__ The excess kurtosis of each path is in `kurtosis_sim`, and the excess kurtosis of the data is in `kurtosis_emp`.
 
-A path passes a test when its p-value is above the significance level `α`. The [Helpers](helpers.md) page explains the two distances.
+### Interpreting pass rates
+
+A path passes a test when its p-value exceeds `α`, which must lie strictly between zero and one. The Kolmogorov-Smirnov and Anderson-Darling p-values assume independent observations within and between samples. When volatility persists across days, even paths from the same model can fail more often than the nominal cutoff suggests. Use the pass rates as descriptive diagnostics in that setting.
+
+For a calibrated test, simulate reference histories and comparison paths under the null model with the same serial dependence and sample lengths. If the analysis fits the model to the reference data, repeat the fit for each simulated history. Compare the observed statistic with the resulting distribution of simulated statistics.
 
 ## Summaries
 The report also holds the summaries over the paths:
@@ -45,4 +49,4 @@ The report also holds the summaries over the paths:
 | `mean_wasserstein` | The mean of `wasserstein` over the paths (1/year) |
 | `mean_hellinger` | The mean of `hellinger` over the paths |
 | `mean_kurtosis` | The mean of `kurtosis_sim` over the paths |
-| `α` | The significance level of the tests |
+| `α` | The p-value cutoff for both diagnostics |

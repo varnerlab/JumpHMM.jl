@@ -7,7 +7,7 @@ CurrentModule = JumpHMM
 Stock growth rates tend to give back a small part of their recent moves. The growth rates of consecutive days have a small negative correlation, and over a few months the gains and losses partly cancel. A hidden Markov model does not reproduce the reversal over a few months, so its growth rates over long holding periods vary too much. The [`MyReversalModel`](@ref) type adds the reversal around any generator.
 
 ## Measuring the reversal
-The [`variance_ratio`](@ref) function compares the variance of ``k``-day sums with ``k`` times the daily variance. Days with no correlation in time give a ratio near `1`, and reversal gives a ratio below `1`:
+The [`variance_ratio`](@ref) function compares the mean square of ``k``-day sums of centered growth rates with ``k`` times the daily variance and corrects for estimating the daily mean. Days with no correlation in time give a ratio near `1`, and reversal gives a ratio below `1`:
 
 ```julia
 JumpHMM.variance_ratio(g, 63);   # the ratio over a holding period of 63 trading days
@@ -49,6 +49,12 @@ length(g_simulated)
 
 ## How the reversal is estimated
 The [`estimate_reversal`](@ref) function takes a group of series. Each series gets its own mean ``\mu`` and its own ``a``, the autocorrelation of its growth rates at a lag of one day. The group shares ``\kappa`` and ``\rho``, because one series holds too few separate periods of several months to estimate them on its own. We try each pair on a grid, compute the shocks of every series, and average the variance ratios of the shocks over the group at 10, 21, 42, 63, and 126 days. We keep the pair whose averages are closest to `1`.
+
+At each horizon we square the overlapping sums of shocks centered on their daily mean. We divide their mean square by the horizon times the daily mean square of centered shocks. For `n` observations and horizon `k`, the factor `(n - 1) / (n - k)` corrects for estimating the daily mean. The ratio averages to one over all orderings of a nonconstant sample.
+
+The recursion is stable only if `κ < (1 + a) * (1 + ρ)` under the individual parameter bounds. The search skips pairs that violate this condition or yield constant shocks for any series. It reports an error if no pair can be scored.
+
+The general factor simulator discards at least `ceil(5 / (1 - ρ))` days. It doubles this count until the omitted contribution to stationary growth-rate variance is at most 0.01% under independent shocks of equal finite variance. With dependent shocks this calculation is a guide to the warm-up length.
 
 Each series must have more days than the longest horizon plus one. With a few series, the estimates of ``\kappa`` and ``\rho`` are uncertain. Check the variance ratios of the simulated paths before you rely on them.
 

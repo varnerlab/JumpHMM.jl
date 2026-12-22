@@ -1,9 +1,10 @@
 """
     variance_ratio(growth_rates::Array{Float64,1}, k::Int64) -> Float64
 
-Compute the variance ratio of a series at a horizon of `k` days: the variance of the overlapping `k`-day sums divided by `k` times the
-daily variance. We divide by `(n - k) / (n - 1)`, the value that `n` days in random order would give on average, so a series with no
-correlation in time gives a ratio near `1`. A ratio below `1` means that gains tend to be followed by losses over the horizon.
+Center the daily growth rates once. Divide the mean square of the overlapping sums of
+`k` centered rates by `k` times the daily mean square. Multiplication by `(n - 1) / (n - k)`
+makes the average over all permutations exactly one for any nonconstant series of length `n`.
+A ratio below one indicates that daily changes tend to offset each other over that horizon.
 
 ### Arguments
 - `growth_rates::Array{Float64,1}`: The growth rates, one for each day
@@ -25,29 +26,57 @@ function variance_ratio(growth_rates::Array{Float64,1}, k::Int64)::Float64
         throw(ArgumentError("k must be at least 1 and below the number of days, got $(k)"));
     end
 
-    # running total of the growth rates, measured from their mean -
-    average = mean(growth_rates);
+    # A constant series has no daily variance, even when its computed mean rounds.
+    _check_reversal_data(growth_rates, "growth_rates")
+
+    # Check for exact equality before centering can introduce roundoff.
+    if allequal(growth_rates)
+        throw(ArgumentError("growth_rates must contain at least two distinct values"))
+    end
+
+    # A one-day sum is the observation itself.
+    if k == 1
+        return 1.0
+    end
+
+    # Rescale before squaring to keep the ratio independent of the units.
+    scaled = growth_rates ./ maximum(abs, growth_rates)
+    average = mean(scaled)
     total = zeros(number_of_days + 1);
     daily = 0.0;
     for t ∈ 1:number_of_days
-        total[t+1] = total[t] + (growth_rates[t] - average);
-        daily += (growth_rates[t] - average)^2;
+        total[t+1] = total[t] + (scaled[t] - average);
+        daily += (scaled[t] - average)^2;
     end
     daily = daily / number_of_days;
 
-    # variance of the overlapping k-day sums -
+    # Each window already uses the same estimated daily mean.
+    if !isfinite(daily) || daily <= 0
+        throw(ArgumentError("growth_rates have no measurable daily variance"))
+    end
     number_of_sums = number_of_days - k + 1;
-    sum_of_sums = 0.0;
     sum_of_squares = 0.0;
     for t ∈ 1:number_of_sums
-        s = total[t+k] - total[t];
-        sum_of_sums += s;
+        s = total[t+k] - total[t]; # sum the k days starting at t
         sum_of_squares += s^2;
     end
-    horizon = sum_of_squares / number_of_sums - (sum_of_sums / number_of_sums)^2;
+    horizon = sum_of_squares / number_of_sums;
 
     # return -
     return (horizon / (k * daily)) * (number_of_days - 1) / (number_of_days - k);
+end
+
+"""Check each observation before it enters the reversal recursion."""
+function _check_reversal_data(values, name)
+
+    # Report the first bad date in the caller's series.
+    for i in eachindex(values)
+
+        # One invalid value would propagate to every later date.
+        if !isfinite(values[i])
+            throw(ArgumentError("$name must be finite at position $i"))
+        end
+    end
 end
 
 """
@@ -76,6 +105,9 @@ function remove_reversal(model::MyReversalModel, growth_rates::Array{Float64,1})
     if (number_of_days < 2)
         throw(ArgumentError("growth_rates must hold at least two values, got $(number_of_days)"));
     end
+
+    # Check every observation before computing shocks.
+    _check_reversal_data(growth_rates, "growth_rates")
 
     # initialize: the running total holds the first day -
     shocks = zeros(number_of_days - 1);
@@ -118,6 +150,12 @@ g = JumpHMM.add_reversal(reversal, paths.growth_rates[:, 1]);
 """
 function add_reversal(model::MyReversalModel, shocks::Array{Float64,1}; first_growth_rate::Float64 = model.μ)::Array{Float64,1}
 
+    # Check the starting value and each innovation before reconstructing the path.
+    if !isfinite(first_growth_rate)
+        throw(ArgumentError("first_growth_rate must be finite"))
+    end
+    _check_reversal_data(shocks, "shocks")
+
     # initialize: the running total holds the day before the first shock -
     growth_rates = zeros(length(shocks));
     previous = first_growth_rate - model.μ;
@@ -138,7 +176,8 @@ end
 """
     _reversal_start_days(model::MyReversalModel) -> Int64
 
-Compute how many days to simulate and drop before the first day of a path, so that the running total has settled.
+Discard at least five decay times. Double the count until the omitted variance
+of the growth rate under independent unit-variance shocks is at most 0.01%.
 
 ### Arguments
 - `model::MyReversalModel`: The reversal model
@@ -152,7 +191,36 @@ JumpHMM._reversal_start_days(JumpHMM.build(JumpHMM.MyReversalModel, (μ = 0.0, a
 ```
 """
 function _reversal_start_days(model::MyReversalModel)::Int64
-    return round(Int64, 5.0 / (1.0 - model.ρ));
+
+    # The two rows propagate the previous growth rate and the running total.
+    days = _warmup_count(1, model.ρ)
+    B = [model.a -model.κ; model.a (model.ρ - model.κ)]
+    covariance = reshape((I - kron(B, B)) \ ones(4), 2, 2) # both rows receive the same shock
+
+    # A positive variance is required to measure the omitted fraction.
+    if !isfinite(covariance[1, 1]) || covariance[1, 1] <= 0
+        throw(ArgumentError("cannot determine the stationary reversal variance"))
+    end
+
+    # The discarded initial covariance would contribute B^days * covariance * (B^days)'.
+    power = B^days
+
+    # Increase the discarded history until the initial variance is negligible.
+    while true
+        omitted = (power * covariance * power')[1, 1]
+
+        # Stop once a zero initial condition loses at most one part in ten thousand.
+        if abs(omitted) <= 1e-4 * covariance[1, 1]
+            return days
+        end
+
+        # A further doubling must be representable.
+        if !isfinite(omitted) || days > typemax(Int) ÷ 2
+            throw(ArgumentError("reversal warm-up exceeds the supported numerical range"))
+        end
+        days *= 2
+        power = power * power
+    end
 end
 
 """
@@ -188,15 +256,69 @@ function estimate_reversal(series::Array{Array{Float64,1},1}; horizons = [10, 21
     if (isempty(series) == true || isempty(horizons) == true || isempty(κ_range) == true || isempty(ρ_range) == true)
         throw(ArgumentError("supply at least one series, one horizon, and one value of κ_range and ρ_range"));
     end
+
+    # Require positive integer horizons before accessing any series.
+    for h in horizons
+
+        # A horizon counts whole trading days.
+        if !(h isa Int && h > 0)
+            throw(ArgumentError("horizons must contain positive integers"))
+        end
+    end
+
+    # Reject invalid grid points before comparing candidates.
+    for κ in κ_range
+
+        # The pull is finite and nonnegative.
+        if !(isfinite(κ) && κ >= 0)
+            throw(ArgumentError("κ_range must contain finite nonnegative values"))
+        end
+    end
+
+    # Validate every candidate decay.
+    for ρ in ρ_range
+
+        # The running total must forget previous inputs.
+        if !(0 <= ρ < 1)
+            throw(ArgumentError("ρ_range must lie in [0, 1)"))
+        end
+    end
+
+    # Validate all members before computing the group objective.
     for i ∈ eachindex(series)
-        if (length(series[i]) <= maximum(horizons) + 1)
-            throw(ArgumentError("series $(i) has $(length(series[i])) days, and the longest horizon needs more than $(maximum(horizons) + 1)"));
+
+        # Each group member needs a defined lag correlation and every requested horizon.
+        _check_reversal_data(series[i], "series[$i]")
+
+        # Each member of the group must have a defined lag correlation.
+        if allequal(series[i])
+            throw(ArgumentError("series[$i] must contain distinct observations"))
+        end
+
+        # Removing the first observation costs one day of history.
+        if maximum(horizons) >= length(series[i]) - 1
+            throw(ArgumentError("series $(i) has $(length(series[i])) days, and must have at least two more days than horizon $(maximum(horizons))"));
         end
     end
 
     # the mean and the lag-one autocorrelation of each series -
-    averages = [mean(series[i]) for i ∈ eachindex(series)];
-    lag_one = [autocor(series[i], [1])[1] for i ∈ eachindex(series)];
+    averages = zeros(length(series))
+    lag_one = zeros(length(series))
+
+    # Estimate each lag coefficient over its own series.
+    for i in eachindex(series)
+        values = series[i]
+        unit = maximum(abs, values)
+
+        # Preserve the usual arithmetic unless the sum or sum of squares is at risk.
+        if unit < sqrt(floatmin(Float64)) || unit > sqrt(floatmax(Float64) / length(values)) / 2
+            values = values ./ unit
+            averages[i] = mean(values) * unit
+        else
+            averages[i] = mean(values)
+        end
+        lag_one[i] = autocor(values, [1])[1]
+    end
 
     # initialize -
     best_error = Inf;
@@ -205,13 +327,29 @@ function estimate_reversal(series::Array{Array{Float64,1},1}; horizons = [10, 21
 
     # main loop - try every pair -
     for ρ ∈ ρ_range
+
+        # Both roots of the recursion must be inside the unit circle for every series.
         for κ ∈ κ_range
+
+            # The smallest lag coefficient gives the tightest upper bound.
+            if κ >= (1 + minimum(lag_one)) * (1 + ρ)
+                continue
+            end
+            usable = true
 
             # average the variance ratios of the shocks over the group -
             ratios = zeros(length(horizons));
             for i ∈ eachindex(series)
                 candidate = build(MyReversalModel, (μ = averages[i], a = lag_one[i], κ = Float64(κ), ρ = Float64(ρ)));
                 shocks = remove_reversal(candidate, series[i]);
+
+                # A constant shock series gives no variance ratio at any horizon.
+                if !all(isfinite, shocks) || allequal(shocks)
+                    usable = false
+                    break
+                end
+
+                # Accumulate the group average for each horizon.
                 for h ∈ eachindex(horizons)
                     ratios[h] += variance_ratio(shocks, horizons[h]) / length(series);
                 end
@@ -219,12 +357,19 @@ function estimate_reversal(series::Array{Array{Float64,1},1}; horizons = [10, 21
 
             # keep this pair if its variance ratios are the closest to one so far -
             error = mean((ratios .- 1.0) .^ 2);
-            if (error < best_error)
+
+            # Update the shared pair only if every series contributed.
+            if usable && error < best_error
                 best_error = error;
                 best_κ = Float64(κ);
                 best_ρ = Float64(ρ);
             end
         end
+    end
+
+    # Do not report the first grid point as a fit when all candidates failed.
+    if !isfinite(best_error)
+        throw(ArgumentError("no stable reversal candidate has a finite score for every series"))
     end
 
     # return one model for each series -

@@ -52,19 +52,18 @@ end
     sample_dependence(model::MyHybridSingleIndexDependenceModel, number_of_steps::Int64) -> Array{Float64,2}
 
 Simulate synthetic growth rates for the assets of a hybrid single-index model. We simulate a market path and one path from the hidden Markov model
-of each asset, and drop the first day of every path. We scale the path of each asset into its idiosyncratic part, and reorder that part so that
-its ranks follow the ranks of a draw from the copula. Then we compute `g_i = α_i + β_i g_m + ε_i`.
+of each asset, and drop the first day of every path. We subtract the asset's training mean before scaling its draw into a residual.
+We reorder the residual by the ranks of a copula draw and compute `g_i = α_i + β_i g_m + ε_i`.
 
-If `r²` of an asset is at least `r2_preserve_threshold`, we scale the path to the residual variance `β² σ²_m (1 - r²)/r²`, where `σ²_m` is the variance
-of the market growth rate over the fit window. A simulated asset would have the fitted `r²` if the simulated market had that same variance.
-Otherwise, we scale the path to keep the variance of the hidden Markov model of the asset, and we lower `β` if the market part would take
-more than `1 - idiosyncratic_floor` of that variance.
+If the fitted `r²` is at least `r2_preserve_threshold`, we scale the draw to the fitted residual variance, including when `r²` is zero.
+Otherwise, we subtract the fitted variance of the market contribution from the marginal path variance to find the residual target.
+We reduce the magnitude of `β` if the market would take more than `1 - idiosyncratic_floor` of the path variance.
 
 The draws come from the global random number generator. To repeat a sample, call `Random.seed!` first.
 
 ### Arguments
 - `model::MyHybridSingleIndexDependenceModel`: The hybrid single-index model
-- `number_of_steps::Int64`: The number of days to simulate before the first day is dropped
+- `number_of_steps::Int64`: The number of days to simulate, at least three so two remain after dropping day one
 
 ### Returns
 - `Array{Float64,2}`: The simulated growth rates, with `number_of_steps - 1` rows (days) and one column per asset. The first simulated day is dropped
@@ -76,7 +75,12 @@ G = JumpHMM.sample_dependence(model, 252);
 """
 function sample_dependence(model::MyHybridSingleIndexDependenceModel, number_of_steps::Int64)::Array{Float64,2}
 
-    # initialize -
+    # Dropping day one must leave at least two values for the sample variance.
+    if number_of_steps < 3
+        throw(ArgumentError("number_of_steps must be at least 3 for a hybrid single-index model"));
+    end
+
+    # The market contribution depends on the fit-window variance.
     number_of_assets = length(model.tickers);
     σ²_market = model.σ_market^2;
     f = model.idiosyncratic_floor;
@@ -103,18 +107,18 @@ function sample_dependence(model::MyHybridSingleIndexDependenceModel, number_of_
         asset_growth_rates = asset_path.growth_rates[2:end, 1];
         σ²_asset = var(asset_growth_rates);
 
+        # Remove the stock location already represented by the intercept and market term.
+        centered = asset_growth_rates .- model.μ_asset[k];
+
         # scale the path into the idiosyncratic part -
         β_effective = β_k;
         ε_scaled = zeros(number_of_days);
         if r²_k >= threshold
 
-            # keep the R² of the asset: the target variance of the idiosyncratic part comes from r² -
-            σ²_ε_target = 0.0;
-            if r²_k < 1.0 - 1e-12
-                σ²_ε_target = β_k^2 * σ²_market * (1.0 - r²_k) / r²_k;
-            end
+            # The fitted variance remains defined at zero R² and avoids dividing by a small R².
+            σ²_ε_target = model.σ²_ε[k];
             if σ²_asset > 0.0 && σ²_ε_target > 0.0
-                ε_scaled = sqrt(σ²_ε_target / σ²_asset) .* asset_growth_rates;
+                ε_scaled = sqrt(σ²_ε_target / σ²_asset) .* centered;
             end
         else
 
@@ -125,7 +129,7 @@ function sample_dependence(model::MyHybridSingleIndexDependenceModel, number_of_
                 β_effective = sign(β_k) * sqrt((1.0 - f) * σ²_asset / σ²_market);
                 s² = f;
             end
-            ε_scaled = sqrt(s²) .* asset_growth_rates;
+            ε_scaled = sqrt(s²) .* centered;
         end
 
         # reorder the idiosyncratic part so that its ranks follow the copula draw -

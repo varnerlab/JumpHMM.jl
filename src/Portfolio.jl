@@ -169,6 +169,8 @@ function tune(portfolio::MyPortfolioModel, prices::Array{Float64,2}; tickers_map
         tuned_dep.β = dep.β;
         tuned_dep.r² = dep.r²;
         tuned_dep.σ_market = dep.σ_market;
+        tuned_dep.μ_asset = dep.μ_asset;
+        tuned_dep.σ²_ε = dep.σ²_ε;
         tuned_dep.marginals = tuned_hybrid_marginals;
         tuned_dep.copula = dep.copula;
         tuned_dep.market_model = market_tuned;
@@ -208,6 +210,7 @@ function tune(portfolio::MyPortfolioModel, prices::Array{Float64,2}; tickers_map
         tuned_dep.σ²_own = dep.σ²_own;
         tuned_dep.σ²_u = dep.σ²_u;
         tuned_dep.σ²_m = dep.σ²_m;
+        tuned_dep.μ_m = dep.μ_m;
         tuned_dep.β_halflife = dep.β_halflife;
         tuned_dep.β_scale = dep.β_scale;
         tuned_dep.market_model = market_tuned;
@@ -252,29 +255,28 @@ end
     simulate(portfolio::MyPortfolioModel, number_of_steps::Int64; number_of_paths::Int64 = 1000,
         seed::Union{Int64,Nothing} = nothing) -> Dict{String,NamedTuple}
 
-Simulate synthetic paths of every asset of a portfolio, with the dependence between the assets that the dependence model gives.
-The way we draw the paths depends on the dependence model:
+Simulate joint growth rates for each asset. The dependence model determines the meaning of the state and episode matrices.
 
-- Copula: For each path, we draw uniform numbers from the copula and simulate one path of each asset from its hidden Markov model. Then we sort
-  the growth rates of each asset and put them in the order of the ranks of its uniform numbers. The states and episodes stay as they were simulated
-- Single-index and hybrid: We draw the growth rates with `sample_dependence`. The states are `0` and the episodes are `false`, because these
-  paths have no states. A hybrid portfolio has `number_of_steps - 1` days, because `sample_dependence` drops the first day
-- Sector factor: We draw a seed for each path from `seed`, and call `sample_dependence` with that seed. The states of an asset are `0`, and a day
-  is an episode if the market, the sector, or the own draw of the asset was in a jump episode. The market gets its own states and episodes
+- The default general factor model reports zero stock states. An episode marks a jump in the stock residual
+  or a shared coordinate that contributes to the stock. The market has the states and episode flags of the first coordinate.
+- A copula portfolio reorders each marginal path by the ranks of its copula draws. States and episodes retain the original order.
+- Single-index and hybrid models return zero states and false episode flags. A hybrid path drops day one, leaving `number_of_steps - 1` days.
+- A sector factor model reports zero stock states. A stock is in an episode if its market, sector or own model is in an episode.
+  The market retains its own states and episode flags.
 
 ### Arguments
-- `portfolio::MyPortfolioModel`: The portfolio to simulate from
-- `number_of_steps::Int64`: The number of days in each path. Must be at least `1`
+- `portfolio::MyPortfolioModel`: The fitted portfolio
+- `number_of_steps::Int64`: The number of days to draw, at least three for a hybrid portfolio and at least one otherwise
 
 ### Returns
-- `Dict{String,NamedTuple}`: One entry for each ticker, keyed by ticker. A sector factor portfolio also has an entry for the market. Each entry has three matrices with one row for each day and one column for each path.
+- `Dict{String,NamedTuple}`: One entry per asset, plus the market for the general and sector factor models. Each entry has one row per retained day and one column per path.
     - `growth_rates::Array{Float64,2}`: The simulated growth rates
     - `states::Array{Int64,2}`: The state on each day
-    - `episodes::Array{Bool,2}`: A flag that is `true` if the day is part of a jump episode
+    - `episodes::AbstractMatrix{Bool}`: The daily episode flags, stored as a `BitMatrix` for the general factor model
 
 ### Optional Arguments
 - `number_of_paths::Int64`: The number of paths to simulate, at least `1`. Default: `1000`
-- `seed::Union{Int64,Nothing}`: The seed of the global random number generator. If `nothing`, the generator is not reseeded. A sector factor portfolio draws the seed of each path from `seed`. Default: `nothing`
+- `seed::Union{Int64,Nothing}`: A seed repeats the joint draws. A sector portfolio uses a separate stream for each path and component, taking one parent seed from the caller only when `seed` is `nothing`. Other portfolios reseed the caller's stream when given an integer. Default: `nothing`
 
 ### Example
 ```julia
@@ -300,8 +302,13 @@ function simulate(portfolio::MyPortfolioModel, number_of_steps::Int64; number_of
         throw(ArgumentError("unsupported dependence model: $(typeof(dep))"));
     end
 
-    # seed the global random number generator, if we were given a seed -
-    if (isnothing(seed) == false)
+    # The hybrid model removes day one and estimates a variance from the retained observations.
+    if dep isa MyHybridSingleIndexDependenceModel && number_of_steps < 3
+        throw(ArgumentError("number_of_steps must be at least 3 for a hybrid portfolio"));
+    end
+
+    # Sector portfolios use separate component streams and leave the caller's seed alone.
+    if !isnothing(seed) && !(dep isa MySectorFactorModel)
         Random.seed!(seed);
     end
 
@@ -363,13 +370,23 @@ function simulate(portfolio::MyPortfolioModel, number_of_steps::Int64; number_of
             end
         end
 
-    # Coordinate one is the market. An asset episode flags any active component with nonzero loading.
+    # Coordinate one is the market. Ignore exposures due only to regression roundoff.
     elseif dep isa MyGeneralFactorModel
         for ticker in vcat(tickers, portfolio.market_ticker)
             results[ticker] = (growth_rates = zeros(number_of_steps, number_of_paths),
                 states = zeros(Int, number_of_steps, number_of_paths), episodes = falses(number_of_steps, number_of_paths))
         end
+        # Convert loadings to typical contributions in the units of each stock.
         exposure = dep.A' * vcat(dep.Θ[2:end, :], dep.Δ)
+        exposure .*= std(dep.Z; dims = 1)'
+        tolerance = zeros(length(tickers))
+
+        # Compute a separate roundoff threshold for each stock.
+        for i in eachindex(tickers)
+            own = filter(isfinite, dep.U[:, i])
+            scale = max(norm(view(exposure, :, i)), std(own))
+            tolerance[i] = 32 * eps(Float64) * scale
+        end
         for p in 1:number_of_paths
             draw = sample_dependence(dep, number_of_steps)
             market = results[portfolio.market_ticker]
@@ -381,36 +398,60 @@ function simulate(portfolio::MyPortfolioModel, number_of_steps::Int64; number_of
                 flags = view(results[ticker].episodes, :, p)
                 flags .= draw.own_episodes[:, i]
                 for j in axes(exposure, 1)
-                    if !iszero(exposure[j, i])
+
+                    # Only a measurable contribution can flag an asset episode.
+                    if abs(exposure[j, i]) > tolerance[i]
                         flags .|= view(draw.factor_episodes, :, j)
                     end
                 end
             end
         end
 
-    # sector factor: a different seed for each path, drawn from the seed we were given, or from the system entropy source -
-    elseif (isa(dep, MySectorFactorModel) == true)
-        rng = Random.RandomDevice();
-        if (isnothing(seed) == false)
-            rng = Xoshiro(seed);
+    # Use the parent seed and path index to identify the random streams of each sector portfolio.
+    elseif dep isa MySectorFactorModel
+
+        # An unseeded call consumes one seed from the caller's stream.
+        if isnothing(seed)
+            seed = rand(Int64);
         end
-        path_seeds = StatsBase.sample(rng, 0:(10^8 - 1), number_of_paths; replace = false);
+
+        # Allocate one output for each asset and for the market.
         for ticker ∈ vcat(tickers, portfolio.market_ticker)
             results[ticker] = (growth_rates = Array{Float64,2}(undef, number_of_steps, number_of_paths),
                 states = zeros(Int64, number_of_steps, number_of_paths),
                 episodes = fill(false, number_of_steps, number_of_paths));
         end
-        for p ∈ 1:number_of_paths
-            sample = sample_dependence(dep, number_of_steps; seed = path_seeds[p]);
 
-            # each asset has states 0 and its own episodes; the market has the states and episodes of its model -
-            for j ∈ eachindex(dep.tickers)
-                results[dep.tickers[j]].growth_rates[:, p] = sample.G[:, j];
-                results[dep.tickers[j]].episodes[:, p] = sample.name_episodes[:, j];
+        # Isolate the component seeds even if a generator rejects a draw.
+        caller_state = copy(Random.default_rng());
+
+        # Restore the caller stream on both success and failure.
+        try
+
+            # Generate the market and all stocks jointly for each path.
+            for p ∈ 1:number_of_paths
+
+                # Simulate and combine the sector, residual and market components.
+                draws = _sector_draws(dep, number_of_steps, seed, p);
+                sample = compose(dep, draws);
+
+                # Assign each stock its own column of the joint draw.
+                for j ∈ eachindex(dep.tickers)
+
+                    # Stock states remain zero because each stock combines several generators.
+                    results[dep.tickers[j]].growth_rates[:, p] = sample.G[:, j];
+                    results[dep.tickers[j]].episodes[:, p] = sample.name_episodes[:, j];
+                end
+
+                # The market has a single generator with its own states.
+                results[portfolio.market_ticker].growth_rates[:, p] = draws.g_m;
+                results[portfolio.market_ticker].states[:, p] = draws.m_states;
+                results[portfolio.market_ticker].episodes[:, p] = draws.episodes;
             end
-            results[portfolio.market_ticker].growth_rates[:, p] = sample.g_m;
-            results[portfolio.market_ticker].states[:, p] = sample.m_states;
-            results[portfolio.market_ticker].episodes[:, p] = sample.episodes;
+        finally
+
+            # Resume the stream after any unseeded parent draw.
+            copy!(Random.default_rng(), caller_state);
         end
     end
 
@@ -423,23 +464,23 @@ end
         number_of_paths::Int64 = 1000, α::Float64 = 0.05, acf_lags::Int64 = 25,
         seed::Union{Int64,Nothing} = nothing) -> Dict{String,MyValidationReportModel}
 
-Validate the hidden Markov model of each asset of a portfolio against the growth rates of that asset, with `validate`. We turn each price column
-into growth rates with `portfolio.rf` and `portfolio.Δt`. A general factor portfolio validates its nonzero stock-specific residuals against their fitted training series. A sector factor portfolio validates each own model against its own level series
-instead, with `rf = 0.0`, because the own model describes the residual of the asset after its sector term.
+A general factor portfolio validates each nonzero stock residual against its fitted training series. A sector factor portfolio
+validates each own model on its level series with `rf = 0.0`. Both use the stored fit and visit stocks in ticker order.
 
-We visit the models of the assets in the order of the `marginals` dictionary. Without a `seed`, this order sets which random numbers each model draws.
+Other portfolios validate each asset against the growth rates of its price column using `portfolio.rf` and `portfolio.Δt`.
+These models visit assets in the order of the `marginals` dictionary. Without a `seed`, the visit order sets which numbers each model draws.
 
 ### Arguments
 - `portfolio::MyPortfolioModel`: The portfolio to validate
 - `prices::Array{Float64,2}`: The prices, one row per day. The columns are the ones the portfolio was built from
 
 ### Returns
-- `Dict{String,MyValidationReportModel}`: The report of each ticker, keyed by ticker
+- `Dict{String,MyValidationReportModel}`: One report per validated model, keyed by ticker
 
 ### Optional Arguments
 - `tickers_map::Union{Dict{String,Int64},Nothing}`: The column of each ticker in `prices`. If `nothing`, we use `portfolio.tickers_map`. Default: `nothing`
 - `number_of_paths::Int64`: The number of paths to simulate for each asset, at least `1`. Default: `1000`
-- `α::Float64`: The significance level of the tests. A path passes a test if its p-value is above `α`. Default: `0.05`
+- `α::Float64`: The cutoff for the independent-sample diagnostics, strictly between zero and one. A path passes when its p-value exceeds `α`. Serial dependence can change the pass rate. Default: `0.05`
 - `acf_lags::Int64`: The number of lags of the autocorrelation. We shorten it if the data is too short. Default: `25`
 - `seed::Union{Int64,Nothing}`: The seed of the global random number generator, set before each asset is validated. If `nothing`, the generator is not reseeded. Default: `nothing`
 
@@ -451,6 +492,9 @@ reports = JumpHMM.validate(portfolio, P; number_of_paths = 100, seed = 18);
 function validate(portfolio::MyPortfolioModel, prices::Array{Float64,2}; tickers_map::Union{Dict{String,Int64},Nothing} = nothing,
     number_of_paths::Int64 = 1000, α::Float64 = 0.05, acf_lags::Int64 = 25,
     seed::Union{Int64,Nothing} = nothing)::Dict{String,MyValidationReportModel}
+
+    # Check the cutoff even when every stock residual is deterministic.
+    _check_significance(α);
 
     # check the number of paths -
     if (number_of_paths < 1)

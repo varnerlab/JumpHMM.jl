@@ -18,11 +18,19 @@ if same_environment == false
     folders = [@__DIR__];
 end
 
-# run every equivalence test file, then every unit test file -
-for folder ∈ folders
-    for name ∈ sort(readdir(folder))
-        if startswith(name, "test_") && endswith(name, ".jl")
-            include(joinpath(folder, name));
+# Collect all failures so one module cannot mask a regression in another.
+@testset "JumpHMM" begin
+
+    # Compare the historical fixtures before exercising the current API.
+    for folder ∈ folders
+
+        # Run the files in a reproducible order.
+        for name ∈ sort(readdir(folder))
+
+            # Exclude helpers and fixture generators from the test entry points.
+            if startswith(name, "test_") && endswith(name, ".jl")
+                include(joinpath(folder, name))
+            end
         end
     end
 end

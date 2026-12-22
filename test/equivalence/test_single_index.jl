@@ -1,4 +1,4 @@
-@testset "single-index models equal 0.4.1" begin
+@testset "single-index models and the hybrid location correction relative to 0.4.1" begin
     P = inputs["prices"]
     GA = JumpHMM.excess_growth_rates(P; rf = 0.0, Δt = 1/252)
 
@@ -22,8 +22,12 @@
     @test h.β == reference["hybrid/β"]
     @test h.r² == reference["hybrid/r²"]
     @test h.σ_market == reference["hybrid/σ_market"]
+
+    # Removing the training mean shifts each column by its own scaled location.
+    @test h.μ_asset == vec(mean(GA[:, 2:end], dims = 1))
+    shift = hybrid_location_shift(h, 200, 13, 1)
     Random.seed!(13)
-    @test JumpHMM.sample_dependence(h, 200) == reference["hybrid/sample"]
+    @test isapprox(JumpHMM.sample_dependence(h, 200), reference["hybrid/sample"] .- shift; atol = 1e-10, rtol = 0.0)
 
     # the hybrid model with settings that run the R2-preserving branch and the beta clip -
     hb = JumpHMM.build(JumpHMM.MyHybridSingleIndexDependenceModel, (
@@ -33,6 +37,10 @@
     @test hb.β == reference["hybrid_branches/β"]
     @test hb.r² == reference["hybrid_branches/r²"]
     @test hb.σ_market == reference["hybrid_branches/σ_market"]
+
+    # Removing the training mean shifts each column by its own scaled location.
+    @test hb.μ_asset == vec(mean(GA[:, 2:end], dims = 1))
+    shift = hybrid_location_shift(hb, 200, 14, 1)
     Random.seed!(14)
-    @test JumpHMM.sample_dependence(hb, 200) == reference["hybrid_branches/sample"]
+    @test isapprox(JumpHMM.sample_dependence(hb, 200), reference["hybrid_branches/sample"] .- shift; atol = 1e-10, rtol = 0.0)
 end

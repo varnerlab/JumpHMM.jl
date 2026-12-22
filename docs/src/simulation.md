@@ -13,7 +13,7 @@ The second argument is the number of days in each path, an `Int64` of at least `
 number_of_days = length(g);   # each path as long as the data
 paths = JumpHMM.simulate(model, number_of_days;
     number_of_paths = 100,    # the number of paths (default 1000)
-    start = nothing,          # the state of day 1, or nothing to draw it from the stationary distribution (default nothing)
+    start = nothing,          # fix the state on day 1 or let the simulator choose it
     seed = 5660               # the seed of the random number generator, or nothing to skip reseeding (default nothing)
 );
 ```
@@ -25,6 +25,8 @@ The result is a NamedTuple of three matrices, with one row for each day and one 
 - __Episodes:__ The `Array{Bool,2}` matrix `paths.episodes` is `true` on the days of a jump episode.
 
 Column `p` of each matrix is path `p`. A `seed` reseeds the global random number generator. The same seed gives the same paths.
+
+With `start = nothing` and replay off, day 1 starts from the stationary distribution of the ordinary chain. With replay on, a stationary draw initializes the warm-up. The first retained state follows one more ordinary step. An explicit `start` fixes day 1 in both cases. See [Replay Buffer](replay.md) for the warm-up rule.
 
 ## From growth rates to share prices
 The [`prices_from_growth_rates`](@ref) function turns one path of growth rates back into share prices:

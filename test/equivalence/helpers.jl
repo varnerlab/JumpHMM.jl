@@ -116,7 +116,9 @@ function centered_columns_match(G_new::Array{Float64,2}, G_reference::Array{Floa
         shift = ψ[j] * ε_center[j];
         for t ∈ 1:size(G_new, 1)
             difference = G_new[t, j] - (G_reference[t, j] + shift);
-            if abs(difference) > 1e-10
+
+            # A comparison against a nonfinite result can never establish agreement.
+            if !isfinite(difference) || abs(difference) > 1e-10
                 return false;
             end
         end
@@ -151,26 +153,43 @@ function old_own_centers(own_models::Array{JumpHMM.MyJumpHiddenMarkovModel,1}, c
 end
 
 """
-    asset_position(tickers, ticker) -> Int64
+    hybrid_location_shift(model, days, seed, paths)
 
-The position of `ticker` in `tickers`, or `0` if `ticker` is not one of them.
-
-### Example
-```julia
-j = asset_position(dep.tickers, "JPM")
-```
+Replay the frozen hybrid innovations to measure the scaled training mean that
+version 0.4.1 included in each residual. The result has one row per path.
 """
-function asset_position(tickers::Array{String,1}, ticker::String)::Int64
+function hybrid_location_shift(model, days, seed, paths)
 
-    # main loop: find the ticker -
-    position = 0;
-    for j ∈ eachindex(tickers)
-        if tickers[j] == ticker
-            position = j;
+    # Start at the same point in the random stream as the original simulation.
+    Random.seed!(seed)
+    shifts = zeros(paths, length(model.tickers))
+
+    # Each path has a separate residual scale.
+    for p ∈ 1:paths
+
+        # The market and copula draws precede the stock paths.
+        JumpHMM.simulate(model.market_model, days; number_of_paths = 1)
+        JumpHMM.sample_dependence(model.copula, days)
+
+        # Match the order in which the hybrid draws the marginal paths.
+        for (j, ticker) ∈ enumerate(model.tickers)
+
+            # Day one is discarded before scaling the marginal path.
+            raw = JumpHMM.simulate(model.marginals[ticker], days; number_of_paths = 1)
+            variance = var(raw.growth_rates[2:end, 1])
+            market = model.β[j]^2 * model.σ_market^2
+            r² = model.r²[j]
+
+            # Recover the original scale from the fitted R² or the residual floor.
+            if r² >= model.r2_preserve_threshold
+                fraction = market * (1 - r²) / (r² * variance)
+            else
+                fraction = max(model.idiosyncratic_floor, 1 - market / variance)
+            end
+            shifts[p, j] = model.μ_asset[j] * sqrt(fraction)
         end
     end
 
-    # return -
-    return position;
+    # Each shift is constant across the retained dates of a single path.
+    return shifts
 end
-

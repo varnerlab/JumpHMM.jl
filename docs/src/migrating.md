@@ -29,14 +29,20 @@ Most changes follow a few rules:
 The tables below write the names without the `JumpHMM.` prefix to save space. Write the prefix in your code.
 
 ## Numbers that differ from 0.4.1
-Five results differ from version 0.4.1 on purpose:
+Through version 0.8.0, the following five changes affected comparisons with 0.4.1.
 
 - __Hellinger distance:__ The function `hellinger_distance` counts every value of the two samples, where the 0.4.1 histogram left out the largest value.
 - __Tail settings in tune:__ The function `tune` keeps the `p_neg` and `N_tail` of the input model when the call does not pass them, where version 0.4.1 reset them to `0.52` and `5`.
 - __Frank copula at θ = 0:__ A Frank copula with `θ = 0.0` uses the formulas of the independence copula, where in version 0.4.1 the h-function returned `NaN`, its inverse returned a meaningless `3.8e-9` from bisection, and the log-density was `-Inf`, so the vine fit never selected such an edge.
 - __Own draw of the sector factor model (0.6.0):__ The own draw is no longer centered, because each own model is fit to the residual after the sector term, which averages zero in the data. Version 0.4.1 subtracted `ε_center`, the mean of one long draw of the own model, which was mostly simulation noise. The composed growth rate of asset `i` is now `α_i + β_i(t) g_m(t) + δ_i f_s(t) + ψ_i ε_i(t)`, which equals the 0.4.1 result plus `ψ_i ε_center[i]` on every day. The keys `center_steps` and `center_seed` and the field `ε_center` are gone.
 
-- **C-vine simulation (0.7.1).** For three or more assets, higher trees now use the conditional rank of their root. The fit and the first two draws in vine order agree with earlier versions. Subsequent assets can have different simulated ranks with the same seed.
+- **C-vine simulation (0.7.1).** For three or more assets, higher trees now use the conditional rank of their root. In 0.7.1 the fit and the first two draws in vine order agreed with earlier versions. Subsequent assets can have different simulated ranks with the same seed.
+
+## Changes after 0.8.0
+
+Rebuild saved hybrid and sector models from their data because they now store additional fitted moments. Copulas now give equal observations their average rank. More accurate likelihoods, conditional inverses and stationary weights can change fits and draws. Hybrid single-index paths remove the marginal mean before adding the regression prediction. The sector model reserves variance for beta drift using the market second moment, and sector portfolios derive separate streams for each path and component.
+
+Replay searches restart each seeded candidate. The buffer resets between paths, the warm-up counts use corrected ceilings, and the ordinary-day location adjustment includes jumps. The variance ratio centers the daily observations once. These changes can alter both fitted settings and the order of subsequent simulated draws.
 
 ## Types
 
@@ -94,8 +100,8 @@ Five results differ from version 0.4.1 on purpose:
 
 | 0.4.1 | 0.5.0 |
 |:---|:---|
-| `fit(JumpHiddenMarkovModel, prices; rf, N, ν, dt, min_obs)` | `build(MyJumpHiddenMarkovModel, (growth_rates = g, number_of_states, ν, Δt, min_obs))`, with `g = excess_growth_rates(prices; rf, Δt)` |
-| A new `JumpHiddenMarkovModel(...)` with `JumpParameters(ϵ, λ; p_neg, N_tail)` | `build(MyJumpHiddenMarkovModel, (growth_rates = g, number_of_states, ν, ϵ, λ, p_neg, N_tail))`, built again from the same growth rates |
+| `fit(JumpHiddenMarkovModel, prices; rf, N, ν, dt, min_obs)` | `build(MyJumpHiddenMarkovModel, (; growth_rates = g, number_of_states, ν, Δt, min_obs))`, with `g = excess_growth_rates(prices; rf, Δt)` |
+| A new `JumpHiddenMarkovModel(...)` with `JumpParameters(ϵ, λ; p_neg, N_tail)` | `build(MyJumpHiddenMarkovModel, (; growth_rates = g, number_of_states, ν, ϵ, λ, p_neg, N_tail))`, built again from the same growth rates |
 | `fit(LaplacePartition, observations; N)` | `laplace_boundaries(growth_rates, number_of_states)`, which returns `(μ, b, boundaries)` |
 | `assign_states(partition, observations)` | `assign_states(boundaries, growth_rates)` |
 | `estimate_transition(states, N)` | `estimate_transition(states, number_of_states)` |
@@ -118,17 +124,17 @@ Five results differ from version 0.4.1 on purpose:
 | `fit(VineCopula, returns)` | `build(MyVineCopulaModel, (growth_rates = R,))` |
 | `GaussianBiCopula(ρ)`, `StudentTBiCopula(ρ, ν)` | `build(MyGaussianBivariateCopulaModel, (ρ = ρ,))`, `build(MyStudentTBivariateCopulaModel, (ρ = ρ, ν = ν))` |
 | `ClaytonBiCopula(θ)`, `GumbelBiCopula(θ)`, `FrankBiCopula(θ)` | `build(MyClaytonBivariateCopulaModel, (θ = θ,))`, and the same for the Gumbel and Frank types |
-| `VineEdge(var1, var2, conditioned, copula)` | `build(MyVineEdgeModel, (first, second, conditioned, copula))` |
+| `VineEdge(var1, var2, conditioned, copula)` | `build(MyVineEdgeModel, (; first, second, conditioned, copula))` |
 | `sample_dependence(copula, n)` | `sample_dependence(copula, number_of_steps)` |
-| `fit(SingleIndexModel, returns, market_returns; market_prices, rf, N, ν, dt, min_obs, residual_method)` | `build(MySingleIndexDependenceModel, (growth_rates, market_growth_rates, number_of_states, ν, market_prices, rf, Δt, min_obs, residual_method))` |
-| `fit(HybridSingleIndexModel, tickers, prices, market_ticker; copula_type, rf, N, ν, dt, min_obs, r2_preserve_threshold, idiosyncratic_floor)` | `build(MyHybridSingleIndexDependenceModel, (tickers, prices, market, number_of_states, ν, copula, rf, Δt, min_obs, r2_preserve_threshold, idiosyncratic_floor))` |
-| `fit(SectorFactorModel, tickers, prices, market, sector; rf, N, ν, dt, ...)`, which returned `(model, own_models)` | `build(MySectorFactorModel, (tickers, prices, market, sector, number_of_states, ν, rf, Δt, ...))`, which returns the model. The own models are in `model.own_models` |
+| `fit(SingleIndexModel, returns, market_returns; market_prices, rf, N, ν, dt, min_obs, residual_method)` | `build(MySingleIndexDependenceModel, (; growth_rates, market_growth_rates, number_of_states, ν, market_prices, rf, Δt, min_obs, residual_method))` |
+| `fit(HybridSingleIndexModel, tickers, prices, market_ticker; copula_type, rf, N, ν, dt, min_obs, r2_preserve_threshold, idiosyncratic_floor)` | `build(MyHybridSingleIndexDependenceModel, (; tickers, prices, market, number_of_states, ν, copula, rf, Δt, min_obs, r2_preserve_threshold, idiosyncratic_floor))` |
+| `fit(SectorFactorModel, tickers, prices, market, sector; rf, N, ν, dt, ...)`, which returned `(model, own_models)` | `build(MySectorFactorModel, (; tickers, prices, market, sector, number_of_states, ν, rf, Δt))`, which returns the model. The own models are in `model.own_models` |
 | `JumpHMM.sample_draws(model, n; seed)` | `sample_draws(model, number_of_steps; seed)`, now exported |
 | `JumpHMM.compose(model, draws)` | `compose(model, draws)`, now exported |
 | `JumpHMM.compose_name(...)` | `compose_name(...)`, now exported |
 | `JumpHMM.with_parameters(model; ...)` | `with_parameters(model; ...)`, now exported |
 | `sample_dependence(sector_model, n; seed)` | `sample_dependence(sector_model, number_of_steps; seed)` |
-| `fit(PortfolioModel, tickers, prices; dependence, market, rf, N, ν, dt, min_obs, residual_method, sectors, sector_options)` | `build(MyPortfolioModel, (tickers, prices, dependence, number_of_states, ν, market, rf, Δt, min_obs, residual_method, sector, sector_options))`. The key `dependence` is required, where 0.4.1 defaulted to `StudentTCopula` |
+| `fit(PortfolioModel, tickers, prices; dependence, market, rf, N, ν, dt, min_obs, residual_method, sectors, sector_options)` | `build(MyPortfolioModel, (; tickers, prices, dependence, number_of_states, ν, rf, Δt, min_obs))` for a copula. Omitting `dependence` selects the general factor model and requires `market`. Supply only the options for the chosen [portfolio model](portfolio.md) |
 | `fit(PortfolioModel, …; sectors = labels)` | The key `sector = labels`, the same name as in the sector factor build |
 | `tune(portfolio, prices; tickers_map, market_col, ...)` | `tune(portfolio, prices; tickers_map, market_col, ...)`, with the 0.5.0 keyword names |
 | `simulate(portfolio, n_steps; n_paths, seed)` | `simulate(portfolio, number_of_steps; number_of_paths, seed)`, which returns a `Dict{String,NamedTuple}` |

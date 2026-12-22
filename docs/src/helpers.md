@@ -34,7 +34,7 @@ The [`prices_from_growth_rates`](@ref) function reverses the computation. It sta
 ## Distances between two samples
 Two functions measure how far apart the distributions of two samples are. The [`validate`](@ref validate(::MyJumpHiddenMarkovModel, ::Array{Float64,1})) function uses both.
 
-The [`wasserstein_distance`](@ref) function computes the Wasserstein-1 distance, the mean absolute difference between the sorted samples. If the two samples have different lengths, we compare them at the same number of evenly spaced quantiles. The distance has the units of the samples, for example 1/year for growth rates.
+Both samples must be nonempty and contain only finite values. The [`wasserstein_distance`](@ref) function computes the area between their empirical cumulative distribution functions. When the samples have the same length, this equals the mean absolute difference of the sorted values. Repeating every observation in one sample leaves the distance unchanged. The distance has the units of the samples, for example 1/year for growth rates.
 
 The [`hellinger_distance`](@ref) function puts both samples into the same histogram bins and scales each histogram to sum to one. With bin probabilities ``p_b`` and ``q_b``, the distance is
 
@@ -42,7 +42,7 @@ The [`hellinger_distance`](@ref) function puts both samples into the same histog
 H = \sqrt{\frac{1}{2} \sum_{b} \left(\sqrt{p_b} - \sqrt{q_b}\right)^{2}}
 ```
 
-The bins split the range of both samples into equal widths, with the larger of `30` and the square root of the larger sample size as the number of bins. Every value is counted, and the largest value goes in the last bin. The distance is `0.0` for the same histogram and `1.0` for histograms with no bin in common.
+Both samples use the same equal-width bins. The bin count is the square root of the larger sample size rounded to the nearest integer, with a minimum of 30. An observation on an interior edge belongs to the bin on its right. The final bin includes the largest observation. The distance is `0.0` for the same histogram and `1.0` for histograms with no bin in common.
 
 ## Drift of β
 The package does not export the three functions below, which compute the drift of ``\beta`` in a [sector factor model](sector_factor.md):

@@ -47,14 +47,20 @@ The module file `src/JumpHMM.jl` includes `src/Include.jl`, and it holds every e
 
 ## Same numbers as 0.4.1
 
-Every result of the package is identical (`==`) to the result of version 0.4.1, except for four deliberate changes:
+Keep exact comparisons with version 0.4.1 for unchanged calculations. The deliberate differences are listed below.
 
 - The function `hellinger_distance` counts every value of the two samples, where the 0.4.1 histogram left out the largest value, so the `hellinger` and `mean_hellinger` fields of a validation report differ.
 - The function `tune` keeps the `p_neg` and `N_tail` of the input model when the call does not pass them, where version 0.4.1 reset them to `0.52` and `5`.
 - A Frank copula with `θ = 0.0` uses the formulas of the independence copula, where in version 0.4.1 the h-function returned `NaN`, its inverse a meaningless `3.8e-9`, and the log-density `-Inf`, so the vine fit never selected such an edge.
-- Version 0.6.0 no longer centers the own draw of the sector factor model, because each own model is fit to a residual that averages zero in the data. Each composed asset growth rate equals the 0.4.1 value plus `ψ_i ε_center[i]`, and the equivalence tests check exactly that shift with the stored 0.4.1 `ε_center`.
+- Version 0.6.0 no longer centers the own draw of the sector factor model, because each own model is fit to a residual that averages zero in the data. At the original component seeds and scales, each composed asset growth rate equals the 0.4.1 value plus `ψ_i ε_center[i]`. The tests check the shift with the stored 0.4.1 `ε_center`.
+- Version 0.7.1 corrected higher-tree vine sampling by using conditional root innovations. At that revision the first two assets in vine order still matched the historical draws. Later assets could change.
+- Ties now use average ranks. For comparison with 0.4.1, the copula tests also fit the original ordinal ranks. The first vine root matches exactly and the first conditional draw agrees within rounding tolerance. More accurate pair inverses can change the simulated rank ordering.
+- The copula fits repair nearly singular correlations, solve the Student-t likelihood through a triangular factor, and handle weak and strong Frank dependence. The single-asset Student-t tie uses the upper grid endpoint. Sampling moves exact probability endpoints into the open interval.
+- The stationary solver gives transient states zero mass and uses subtraction-free elimination for weak connections. The short-history reference compares recurrent weights to rounding tolerance and verifies the balance equation. Signed zeros share the same state. At extreme scales the price, partition, emission and likelihood calculations avoid unrepresentable intermediate values.
+- Hybrid single-index simulations remove the marginal training mean before scaling the residual. Sector beta drift uses the market second moment. Sector portfolio seeds identify the path and component, and unseeded calls draw one parent seed. The tests reconstruct the historical paths with their original seeds and check the new paths separately.
+- The Wasserstein distance integrates the empirical CDF gap for unequal samples. Hellinger bins include their left edges and the last bin also includes the maximum. Inference excludes unreachable states. Seeded episode scores leave the caller's stream intact.
 
-A change keeps the arithmetic, the operation order, and the order of the random draws. The replay buffer and the reversal model of version 0.8.0 are off by default, and a model without them draws no extra random number.
+Replay and reversal were introduced in 0.8.0. Their corrected calibration, initialization and ordinary-day location adjustment can change fitted settings and paths. A disabled replay buffer draws no additional random numbers. Keep the order of arithmetic and draws for unaffected cases.
 
 The files `test/reference/reference-0.4.1.jld2` and `test/reference/reference-0.4.1-checkbounds.jld2` hold the 0.4.1 results. Bounds checking changes the last bit of some sums, so the test loader picks the checkbounds file when the tests run with bounds checking forced on (`Pkg.test()`), and the other file when they run with `--check-bounds=auto`. Run the tests in both modes before a commit. The file `test/reference/README.md` explains how to regenerate the reference files.
 

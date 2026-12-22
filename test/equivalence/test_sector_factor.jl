@@ -1,4 +1,4 @@
-@testset "sector factor model equals 0.4.1" begin
+@testset "sector factor model and the drift adjustment relative to 0.4.1" begin
     P = inputs["prices"]
     G = JumpHMM.excess_growth_rates(P[:, 1]; rf = 0.0, Δt = 1/252)
 
@@ -42,13 +42,22 @@
     # one name, with its own drift scale -
     one_name = JumpHMM.compose_name(sf, draws, 1; β_scale = 0.5)
     σ²_drift = JumpHMM.drift_variance(sf.β_halflife, 0.5) * sf.σ²_m
-    ψ_1 = JumpHMM.own_scale(sf.σ²_own[1], sf.σ²_u[1], σ²_drift)
-    @test centered_columns_match(reshape(one_name.g, :, 1), reshape(reference["sector/compose_name/g"], :, 1), [ψ_1], ε_center[1:1])
+    old_scale = JumpHMM.own_scale(sf.σ²_own[1], sf.σ²_u[1], σ²_drift)
+    @test sf.μ_m == mean(G)
+
+    # The squared mean adds a cost to the old drift variance and reduces the squared own scale.
+    extra = JumpHMM.drift_variance(sf.β_halflife, 0.5) * mean(G)^2
+    new_scale = sqrt(old_scale^2 - extra / sf.σ²_u[1])
+    restored = reference["sector/compose_name/g"] .+ old_scale * ε_center[1]
+    expected = restored .+ (new_scale - old_scale) .* draws.E[:, 1]
+    @test isapprox(one_name.g, expected; atol = 1e-10, rtol = 0.0)
     @test one_name.β_path == reference["sector/compose_name/β_path"]
 
     # new drift settings -
     changed = JumpHMM.with_parameters(sf; β_scale = fill(0.3, 12), β_halflife = 126.0)
-    @test changed.ψ == reference["sector/with/ψ"]
+    extra = JumpHMM.drift_variance(126.0, 0.3) * mean(G)^2
+    @test changed.ψ.^2 ≈ reference["sector/with/ψ"].^2 .- extra ./ sf.σ²_u
+    @test changed.μ_m == sf.μ_m
 
     # one seeded sample of the universe -
     @test centered_columns_match(JumpHMM.sample_dependence(sf, 300; seed = 14).G, reference["sector/sample/G"], sf.ψ, ε_center)

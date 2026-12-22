@@ -4,7 +4,7 @@
 CurrentModule = JumpHMM
 ```
 
-The [`MyPortfolioModel`](@ref) type holds a model of many assets: a hidden Markov model of each asset and a dependence model that links the assets. One `build` call fits both from a matrix of share prices. The `tune`, `simulate`, and `validate` functions then work on the whole portfolio.
+The [`MyPortfolioModel`](@ref) type links assets through a dependence model. One `build` call fits the dependence model and its hidden Markov models from a matrix of share prices. The `tune`, `simulate`, and `validate` functions then work on the whole portfolio.
 
 ## Build
 The default is the [general factor model](general_factor.md). It requires `tickers`, `prices`, `market`, `number_of_states`, and `ν`. Specify `dependence` to choose another model, as in this copula example.
@@ -23,7 +23,7 @@ portfolio = JumpHMM.build(JumpHMM.MyPortfolioModel, (
 ));
 ```
 
-We turn the prices into excess growth rates with `rf` and `Δt`. The portfolio stores both, and `tune` and `validate` use them again. Pass share prices, not growth rates, to `build`, `tune`, and `validate`.
+Use a distinct ticker for every price column. Observed share prices and the time step `Δt` must be positive and finite. The risk-free rate `rf` must be finite. Only the general factor model accepts leading `NaN` values for stocks listed after the market history begins.
 
 The dependence model sets which other keys the build needs, and which tickers the portfolio models:
 
@@ -37,9 +37,9 @@ The dependence model sets which other keys the build needs, and which tickers th
 | `MyHybridSingleIndexDependenceModel` | yes | no | every ticker except the market |
 | `MySectorFactorModel` | yes | yes | every ticker except the market |
 
-The key `market` names the ticker of the market, which must be in `tickers`. For a sector factor portfolio, the key `sector` holds one sector label for each ticker except the market, as in the sector factor build. The key `sector_options` passes more keys to the sector factor build, for example `(β_scale = fill(0.3, 4),)`.
+A model that requires `market` needs a column for that ticker and at least one other asset. A sector factor model needs at least two stocks per sector. Only the two factor models accept `sector`, with one label per nonmarket asset. Only the [single-index model](single_index.md) accepts `residual_method`.
 
-The single-index model also takes `residual_method`, which the [Single-Index Models](single_index.md) page explains. Every portfolio takes `min_obs`, as the single-asset build does.
+A [sector factor](sector_factor.md) portfolio accepts `sector_options` for optional settings such as `(β_scale = fill(0.3, 4),)` for four stocks. The nested options can change `rf`, `Δt`, `min_obs`, the intercept and drift settings, and the fitted generators. Supply the prices, tickers, market, sector labels, state count and degrees of freedom at the top level.
 
 ## Tune
 The [`tune`](@ref tune(::MyPortfolioModel, ::Array{Float64,2})) function tunes each hidden Markov model of the portfolio with the single-asset [`tune`](@ref tune(::MyJumpHiddenMarkovModel, ::Array{Float64,1})), and returns a new portfolio. The input portfolio is not changed. What we tune depends on the dependence model:
@@ -56,10 +56,12 @@ Each model searches the whole grid, and a portfolio has many models. Start with 
 ## Simulate
 The [`simulate`](@ref simulate(::MyPortfolioModel, ::Int64)) function returns a `Dict{String,NamedTuple}`, keyed by ticker. Each entry holds the same three matrices as the single-asset `simulate` (`growth_rates`, `states`, and `episodes`), with one row for each day and one column for each path. How we draw the paths depends on the dependence model:
 
-- __General factor model:__ Stock states are zero. An episode flag marks a jump in the stock residual or a contributing shared coordinate. The market entry contains its own growth rates and the states and episode flags of the first coordinate.
+- __General factor model:__ Stock states are zero. An episode flag marks a jump in the stock residual or a contributing shared coordinate. The market entry contains its own growth rates and the states and episode flags of the first coordinate. The episode flags for stocks and the market use `BitMatrix` storage.
 - __Copula:__ For each path, we draw uniform numbers from the copula and simulate one path of each asset from its own model. Then we sort the growth rates of each asset and put them in the order of the ranks of its uniform numbers. The `states` and `episodes` stay in the order of the path before this reorder.
-- __Single-index and hybrid:__ The growth rates come from `sample_dependence`. Because these paths have no states, `states` is `0` and `episodes` is `false`. A hybrid portfolio gives `number_of_steps - 1` days, because its `sample_dependence` drops the first day.
-- __Sector factor:__ Each path gets its own seed, drawn from `seed`, and comes from `sample_dependence`. An asset has `states` equal to `0`, and `episodes` is `true` on the days when the market, the sector, or the own draw of the asset is in a jump episode. The result also has an entry for the market ticker, with the states and episodes of the market model.
+- __Single-index and hybrid:__ The growth rates come from `sample_dependence`. Because these paths have no states, `states` is `0` and `episodes` is `false`. A hybrid portfolio requires at least three days. It drops day one and returns `number_of_steps - 1` days.
+- __Sector factor:__ An asset has `states` equal to `0`, and `episodes` is `true` on the days when the market, the sector, or the own draw of the asset is in a jump episode. The result also has an entry for the market ticker, with the states and episodes of the market model.
+
+For a sector portfolio, the parent seed, path number, component type and component index together identify a random stream. Passing an integer seed leaves the caller's random stream unchanged. With `seed = nothing`, the portfolio draws one parent seed from the caller, so calling `Random.seed!` with the same integer before each run reproduces the result.
 
 ```julia
 paths = JumpHMM.simulate(portfolio, 252; number_of_paths = 1000, seed = 5660);
@@ -68,6 +70,8 @@ paths["JPM"].growth_rates     # the growth rates of JPM (1/year), days × paths
 
 ## Validate
 The [`validate`](@ref validate(::MyPortfolioModel, ::Array{Float64,2})) function returns a `Dict{String,MyValidationReportModel}`, keyed by ticker. It validates the model of each asset against the growth rates of that asset, with the single-asset [`validate`](@ref validate(::MyJumpHiddenMarkovModel, ::Array{Float64,1})). A general factor portfolio validates the nonzero own residuals on their fitted series. A sector factor portfolio validates each own model against the residual series it was fit to (`own_levels`) instead, because the own model describes the residual of the asset after its sector term.
+
+The Kolmogorov–Smirnov and Anderson–Darling pass rates use cutoffs for independent observations. Serial dependence can change the fraction of paths that pass, even for a correctly specified model.
 
 ```julia
 reports = JumpHMM.validate(portfolio, prices; number_of_paths = 100, seed = 5660);

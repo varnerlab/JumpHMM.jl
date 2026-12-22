@@ -28,5 +28,5 @@ end
     @test all(abs.(sum(JumpHMM.forward_filter(m, later_day); dims = 2) .- 1.0) .< 1e-10)
     @test JumpHMM.log_likelihood(m, first_day) == -Inf
     @test JumpHMM.log_likelihood(m, later_day) == -Inf
-    @test length(JumpHMM.decode(m, later_day)) == 6
+    @test_throws ArgumentError JumpHMM.decode(m, later_day)
 end

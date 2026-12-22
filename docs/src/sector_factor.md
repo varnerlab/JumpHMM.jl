@@ -23,12 +23,12 @@ The [`build`](@ref build(::Type{MySectorFactorModel}, ::NamedTuple)) function fi
 - __Own term:__ The own model of asset ``i`` is fit to the residual left after the sector term, ``u_i(t) = e_i(t) - \delta_i f_s(t)`` ([`own_residuals`](@ref)).
 - __Hidden Markov models:__ The market model is fit to the growth rates of the market. The sector and own models are fit to the growth rates of level series that compound ``f_s`` and ``u_i`` from a start of `100.0` (`sector_levels`, `own_levels`). These growth rates equal ``f_s`` and ``u_i`` up to rounding.
 
-Every sector needs at least two assets, because the loading of an asset uses the other assets in its sector.
+Every sector needs at least two assets because the loading of an asset uses the other assets in its sector. The market and stocks need finite growth rates on matching dates. A constant market cannot identify the market sensitivities, even when a fitted market model is supplied.
 
 ## Intercepts and the drift of β
 By default, the intercept ``\alpha_i`` is the fitted ``\hat{\alpha}_i``, and ``\beta_i(t)`` stays at the fitted ``\beta_i``. The optional keys `intercept_pull`, `β_scale`, and `β_halflife` change these defaults.
 
-The key `intercept_pull` moves each intercept toward the mean intercept ``\bar{\alpha}`` of all the assets, ``\alpha_i = \bar{\alpha} + c\,(\hat{\alpha}_i - \bar{\alpha})``, where ``c`` is `intercept_pull`. A value of `1.0`, the default, keeps the fitted intercepts, and `0.0` gives every asset the mean intercept.
+The key `intercept_pull` scales the distance of each intercept from the mean intercept ``\bar{\alpha}`` of all the assets, ``\alpha_i = \bar{\alpha} + c\,(\hat{\alpha}_i - \bar{\alpha})``, where ``c`` is `intercept_pull`. A value of `1.0`, the default, keeps the fitted intercepts, and `0.0` gives every asset the mean intercept.
 
 The keys `β_scale`, with one value per asset, and `β_halflife` make the sensitivity drift, ``\beta_i(t) = \beta_i + x_i(t)``. The drift ``x_i`` is an exponential moving average of standard normal shocks ``z_i(t)`` ([`drift_path`](@ref)):
 
@@ -38,18 +38,18 @@ x_i(t) = (1 - a)\, x_i(t-1) + a\, k_i\, z_i(t), \qquad a = 1 - 2^{-1/h}
 
 where ``k_i`` is the drift scale of asset ``i`` (`β_scale[i]`) and ``h`` is the half-life of the drift, in trading days (`β_halflife`, default `126.0`). The first value is drawn from the stationary distribution of the drift. The drift then has the same variance ``\sigma_{x,i}^{2} = k_i^{2}\, a/(2 - a)`` on every day ([`drift_variance`](@ref)).
 
-The default `β_scale` is all zeros, which keeps every ``\beta_i`` fixed.
+The default `β_scale` is all zeros, which keeps every ``\beta_i`` fixed. Each scale must be finite and nonnegative. The half-life must be finite and positive, and `intercept_pull` must be finite.
 
 ## The own scale
-The own scale ``\psi_i`` makes the drift of ``\beta_i``, the sector term, and the own term together carry the variance of the residual ``e_i`` ([`own_variances`](@ref), [`own_scale`](@ref)):
+The drift ``x_i`` has mean zero and is independent of the market. Its contribution ``x_i g_m`` has variance ``\sigma_{x,i}^2 \mathbb{E}[g_m^2]``. We estimate the market's second moment by the sample variance plus the square of the sample mean, ``\sigma_m^2 + \mu_m^2``.
+
+The [`own_scale`](@ref) function assigns the variance left after the sector and drift contributions to the own draw. Using the variances from [`own_variances`](@ref), the squared scale is
 
 ```math
-\psi_i^{2} = \frac{\operatorname{Var}(e_i) - \delta_i^{2} \operatorname{Var}(f_s) - \sigma_{x,i}^{2} \operatorname{Var}(g_m)}{\operatorname{Var}(u_i)}
+\psi_i^{2} = \frac{\operatorname{Var}(e_i) - \delta_i^{2} \operatorname{Var}(f_s) - \sigma_{x,i}^{2}(\sigma_m^2 + \mu_m^2)}{\operatorname{Var}(u_i)}.
 ```
 
-The residual ``e_i`` comes from a fit with a fixed ``\beta_i``. That residual already holds the movement of the stock's actual ``\beta`` over time. We subtract ``\sigma_{x,i}^{2} \operatorname{Var}(g_m)``, so that a drifting ``\beta_i`` does not add that variance a second time.
-
-The sector factor averages the residuals of its assets, asset ``i`` included. As a result, part of ``u_i`` still moves with ``f_s``. Independent draws of the sector model and the own model lose that shared part, and ``\psi_i`` puts that variance back.
+Both numerator and denominator must be positive. The independent draws then reproduce the fitted residual variance if the generators match the fitted sector and own variances and the market second moment. Changing a generator can change those moments.
 
 ## Usage
 The `tickers` list includes the market, and `sector` has one label for each asset, without the market:
@@ -76,7 +76,7 @@ path = JumpHMM.sample_dependence(model, 252; seed = 5660);
 path.G                        # the growth rates of the assets (1/year), one row per day and one column per asset
 ```
 
-The keys `market_model`, `sector_models`, and `own_models` pass in models fitted or tuned elsewhere, instead of the models the build would fit. Each own model must describe the residual of its asset after the sector term, the series that `own_levels` holds. The [`build`](@ref build(::Type{MySectorFactorModel}, ::NamedTuple)) docstring lists every optional key and its default.
+The build copies the sector labels and drift scales. It shares any fitted models supplied through `market_model`, `sector_models` and `own_models`. Each own model must describe the residual of its asset after the sector term, the series that `own_levels` holds. The [`build`](@ref build(::Type{MySectorFactorModel}, ::NamedTuple)) docstring lists every optional key and its default.
 
 ## Draws and composition
 A path of the universe comes from two steps:
@@ -123,7 +123,7 @@ for k ∈ [0.1, 0.3, 0.5]
 end
 ```
 
-The [`compose_name`](@ref compose_name(::MySectorFactorModel, ::NamedTuple, ::Int64)) function composes one asset alone, with its own intercept, half-life, or drift scale for that call. Because `compose` reads only the keys it needs, the `draws` can mix the parts of two draws, for example the market from one draw and the sectors from another.
+The [`compose_name`](@ref compose_name(::MySectorFactorModel, ::NamedTuple, ::Int64)) function composes one asset alone, with its own intercept, half-life, or drift scale for that call. You can mix the market from one draw with the sectors from another. Every series and episode flag must cover the same dates, with one column per sector or asset as shown in the table.
 
 ## Changing a fitted model
 The build computes the own scale ``\psi_i`` (`ψ`) from the variances of the data and the drift of ``\beta``. Change the intercepts and the drift of ``\beta`` with [`with_parameters`](@ref), which recomputes ``\psi``.
@@ -146,4 +146,4 @@ rebuilt = JumpHMM.build(JumpHMM.MySectorFactorModel, (
 The model from `with_parameters` shares its fitted models with the input model. A change to one of those fitted models changes both sector factor models. Make a `deepcopy` of the model before a study that edits its fitted models.
 
 ## Tuning, simulating, and validating
-To tune the market, sector, and own models, build a [portfolio](portfolio.md) with `dependence = JumpHMM.MySectorFactorModel`. The portfolio also simulates the universe, and it validates each own model against the residual series it was fit to. The portfolio takes the same `sector` key, and it takes the other keys of this build in `sector_options`.
+To tune the market, sector, and own models, build a [portfolio](portfolio.md) with `dependence = JumpHMM.MySectorFactorModel`. The portfolio also simulates the universe, and it validates each own model against the residual series it was fit to. The portfolio takes the same required keys as the sector model. Pass optional sector settings in `sector_options`. The portfolio uses its own seed convention for multiple joint paths.

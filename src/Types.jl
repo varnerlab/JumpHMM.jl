@@ -70,7 +70,7 @@ and a jump episode can move the asset into the tails.
 - `Δt::Float64`: The time step of the growth rates, in years
 - `N_buffer::Int64`: The length of the replay buffer, in trading days. The buffer holds the states of the most recent days
 - `p_replay::Float64`: The probability that an ordinary day replays a day of the buffer. A value of `0.0` means the model has no replay
-- `N_recall::Int64`: The recall error, in states. A replayed day lands on a random state at most `N_recall` states away from the stored state. A value of `0` means perfect recall
+- `N_recall::Int64`: The recall error, in states. The recalled state differs from the stored state by at most `N_recall` before mirroring. Zero preserves the stored state before that choice
 """
 mutable struct MyJumpHiddenMarkovModel <: AbstractMarkovModel
 
@@ -130,7 +130,7 @@ end
     mutable struct MyValidationReportModel <: AbstractReportModel
 
 The `MyValidationReportModel` mutable struct holds the results of comparing simulated paths to the empirical growth rates.
-The vector fields hold one value for each simulated path.
+The vector fields hold one value for each simulated path. The Kolmogorov-Smirnov and Anderson-Darling p-values assume independent observations. With serial dependence, use the pass rates as descriptive diagnostics.
 
 ### Required fields
 - `ks_pvalue::Array{Float64,1}`: The Kolmogorov-Smirnov p-value of each path
@@ -146,7 +146,7 @@ The vector fields hold one value for each simulated path.
 - `mean_wasserstein::Float64`: The mean of `wasserstein` over the paths
 - `mean_hellinger::Float64`: The mean of `hellinger` over the paths
 - `mean_kurtosis::Float64`: The mean of `kurtosis_sim` over the paths
-- `α::Float64`: The significance level of the tests
+- `α::Float64`: The p-value cutoff for both diagnostics, strictly between zero and one
 """
 mutable struct MyValidationReportModel <: AbstractReportModel
 
@@ -382,12 +382,14 @@ A copula, fit to the residuals of the single-index fit, links the assets.
 - `β::Array{Float64,1}`: The sensitivity of each asset to the market
 - `r²::Array{Float64,1}`: The R² of the single-index fit of each asset
 - `σ_market::Float64`: The annualized standard deviation of the growth rates of the market
+- `μ_asset::Array{Float64,1}`: The training mean of each asset, removed before scaling the marginal draw
+- `σ²_ε::Array{Float64,1}`: The fitted residual variance of each asset
 - `marginals::Dict{String,MyJumpHiddenMarkovModel}`: The hidden Markov model of each asset, keyed by ticker
 - `copula::AbstractDependenceModel`: The copula fit to the residuals
 - `market_model::MyJumpHiddenMarkovModel`: The hidden Markov model of the market
 - `tickers::Array{String,1}`: The ordered tickers. The order matches `α`, `β`, and `r²`
-- `r2_preserve_threshold::Float64`: The R² above which the model preserves the R² of the asset
-- `idiosyncratic_floor::Float64`: The smallest fraction of the variance of an asset that is idiosyncratic
+- `r2_preserve_threshold::Float64`: The R² at or above which the model targets the fitted residual variance
+- `idiosyncratic_floor::Float64`: The minimum share of marginal path variance assigned to residuals below the R² threshold
 """
 mutable struct MyHybridSingleIndexDependenceModel <: AbstractDependenceModel
 
@@ -396,6 +398,8 @@ mutable struct MyHybridSingleIndexDependenceModel <: AbstractDependenceModel
     β::Array{Float64,1}
     r²::Array{Float64,1}
     σ_market::Float64
+    μ_asset::Array{Float64,1}
+    σ²_ε::Array{Float64,1}
     marginals::Dict{String,MyJumpHiddenMarkovModel}
     copula::AbstractDependenceModel
     market_model::MyJumpHiddenMarkovModel
@@ -431,6 +435,7 @@ To change the intercepts or the drift of `β`, use `with_parameters`.
 - `σ²_own::Array{Float64,1}`: The residual variance left to the own term of each asset
 - `σ²_u::Array{Float64,1}`: The variance of the training series of each own model
 - `σ²_m::Float64`: The variance of the growth rate of the market over the fit window
+- `μ_m::Float64`: The mean market growth rate over the fit window
 - `β_halflife::Float64`: The half-life of the drift of `β`, in trading days
 - `β_scale::Array{Float64,1}`: The drift scale of `β` for each asset. A value of `0.0` keeps `β` fixed
 - `market_model::MyJumpHiddenMarkovModel`: The hidden Markov model of the market
@@ -454,6 +459,7 @@ mutable struct MySectorFactorModel <: AbstractDependenceModel
     σ²_own::Array{Float64,1}
     σ²_u::Array{Float64,1}
     σ²_m::Float64
+    μ_m::Float64
     β_halflife::Float64
     β_scale::Array{Float64,1}
     market_model::MyJumpHiddenMarkovModel
@@ -471,14 +477,14 @@ end
 """
     mutable struct MyPortfolioModel <: AbstractPortfolioModel
 
-The `MyPortfolioModel` mutable struct holds a model of several assets: one hidden Markov model for each asset and a dependence model that links the assets.
+The `MyPortfolioModel` mutable struct links the fitted generators through a dependence model.
 
 ### Required fields
-- `tickers::Array{String,1}`: The tickers of the assets. A single-index, hybrid, or sector factor portfolio leaves the market ticker out
-- `marginals::Dict{String,MyJumpHiddenMarkovModel}`: The hidden Markov model of each asset, keyed by ticker
+- `tickers::Array{String,1}`: The asset tickers. Models with a separate market factor exclude its ticker
+- `marginals::Dict{String,MyJumpHiddenMarkovModel}`: The asset models keyed by ticker. Factor portfolios store their own residual models here. The general factor model omits deterministic residuals
 - `dependence::AbstractDependenceModel`: The model that links the assets
 - `tickers_map::Dict{String,Int64}`: The column of each ticker in the price matrix used to fit the model
-- `market_ticker::String`: The ticker of the market
+- `market_ticker::String`: The ticker of the market, empty for a copula portfolio
 - `rf::Float64`: The risk-free rate, in 1/year
 - `Δt::Float64`: The time step of the growth rates, in years
 """

@@ -1,9 +1,19 @@
 using Random
+using StatsBase: ordinalrank, corspearman
 
-@testset "copulas equal 0.4.1" begin
+@testset "Copulas on the original 0.4.1 rank inputs" begin
     P = inputs["prices"]
     GA = JumpHMM.excess_growth_rates(P; rf = 0.0, Δt = 1/252)
-    R = GA[:, 2:5]
+    rates = GA[:, 2:5]
+
+    # Ties now receive their average rank. Verify the fit on the actual tied fixture.
+    for T ∈ (JumpHMM.MyGaussianCopulaModel, JumpHMM.MyStudentTCopulaModel)
+        fit = JumpHMM.build(T, (growth_rates = rates,))
+        @test fit.Σ ≈ corspearman(rates)
+    end
+
+    # Reconstruct the original ordinal ranks for exact comparisons of both samplers.
+    R = Float64.(mapslices(ordinalrank, reference["finance/G_all"][:, 2:5]; dims = 1))
 
     # Gaussian copula -
     gc = JumpHMM.build(JumpHMM.MyGaussianCopulaModel, (growth_rates = R,))
@@ -41,6 +51,8 @@ end
     vc = JumpHMM.build(JumpHMM.MyVineCopulaModel, (growth_rates = R,))
     @test vc.order == reference["copula_one/vine/order"]
     number_of_edges = 0
+
+    # Count all edges in the one-asset vine.
     for tree ∈ vc.edges
         number_of_edges += length(tree)
     end
