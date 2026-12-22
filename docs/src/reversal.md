@@ -52,7 +52,7 @@ The [`estimate_reversal`](@ref) function takes a group of series. Each series ge
 
 At each horizon we square the overlapping sums of shocks centered on their daily mean. We divide their mean square by the horizon times the daily mean square of centered shocks. For `n` observations and horizon `k`, the factor `(n - 1) / (n - k)` corrects for estimating the daily mean. The ratio averages to one over all orderings of a nonconstant sample.
 
-The recursion is stable only if `κ < (1 + a) * (1 + ρ)` under the individual parameter bounds. The search skips pairs that violate this condition or yield constant shocks for any series. It reports an error if no pair can be scored.
+The recursion is stable only if `κ < (1 + a) * (1 + ρ)` under the individual parameter bounds. The search skips pairs that violate this condition or yield shocks that are constant to rounding precision for any series. It reports an error if no pair can be scored.
 
 The general factor simulator discards at least `ceil(5 / (1 - ρ))` days. It doubles this count until the omitted contribution to stationary growth-rate variance is at most 0.01% under independent shocks of equal finite variance. With dependent shocks this calculation is a guide to the warm-up length.
 

@@ -22,7 +22,18 @@
     @test_throws ArgumentError estimate_reversal([fill(0.1, 225)])
     g = (-0.84375) .^ (0:4)
     κ = JumpHMM.autocor(g, [1])[1] + 0.84375 # constant innovations at zero decay
-    @test_throws ArgumentError estimate_reversal([g]; horizons = [2], κ_range = [κ], ρ_range = [0.0])
+
+    # The same geometric series can give slightly different lag estimates across BLAS libraries.
+    for pull in (prevfloat(κ), κ, nextfloat(κ))
+        @test_throws ArgumentError estimate_reversal([g]; horizons = [2], κ_range = [pull], ρ_range = [0.0])
+    end
+
+    # Resolved variation remains usable even with a small change of units.
+    varied = copy(g)
+    varied[end] += 1e-8
+    @test only(estimate_reversal([varied .* 1e-100]; horizons = [2], κ_range = [κ], ρ_range = [0.0])).κ == κ
+
+    # Reject explosive joint coefficients in both standalone and grouped models.
     @test_throws ArgumentError build(MyReversalModel, (μ=0., a=-0.9, κ=0.2, ρ=0.))
     alternating = repeat([-1.,1.], 100)
     @test_throws ArgumentError estimate_reversal([alternating]; κ_range = [0.5])

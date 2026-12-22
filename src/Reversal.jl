@@ -231,6 +231,8 @@ end
 Fit a reversal model to each series of a group. Each series has its own mean and its own lag-one autocorrelation. The pull `κ` and the
 decay `ρ` are shared by the group, because one series has too few independent long horizons to estimate them. We choose the pair that
 brings the variance ratios of the shocks, averaged over the group, closest to `1` at the given horizons.
+A pair must be stable for every series. We skip pairs whose shocks vary only by rounding error
+at the scale of the centered observations. If no pair is usable, the fit raises an `ArgumentError`.
 
 ### Arguments
 - `series::Array{Array{Float64,1},1}`: The growth rates of each series. Each series must be longer than the longest horizon plus one day
@@ -304,6 +306,7 @@ function estimate_reversal(series::Array{Array{Float64,1},1}; horizons = [10, 21
     # the mean and the lag-one autocorrelation of each series -
     averages = zeros(length(series))
     lag_one = zeros(length(series))
+    centered_scale = zeros(length(series))
 
     # Estimate each lag coefficient over its own series.
     for i in eachindex(series)
@@ -318,6 +321,10 @@ function estimate_reversal(series::Array{Array{Float64,1},1}; horizons = [10, 21
             averages[i] = mean(values)
         end
         lag_one[i] = autocor(values, [1])[1]
+
+        # Measure the scale of the centered observations used to compute each shock.
+        low, high = extrema(series[i])
+        centered_scale[i] = max(high - averages[i], averages[i] - low)
     end
 
     # initialize -
@@ -343,8 +350,13 @@ function estimate_reversal(series::Array{Array{Float64,1},1}; horizons = [10, 21
                 candidate = build(MyReversalModel, (μ = averages[i], a = lag_one[i], κ = Float64(κ), ρ = Float64(ρ)));
                 shocks = remove_reversal(candidate, series[i]);
 
-                # A constant shock series gives no variance ratio at any horizon.
-                if !all(isfinite, shocks) || allequal(shocks)
+                # A constant innovation can acquire a few rounding errors during subtraction.
+                low, high = extrema(shocks)
+                scale = max(centered_scale[i], abs(low), abs(high))
+                tolerance = 16 * eps(Float64) * scale # allow roundoff in the lag and pull terms
+
+                # Only variation resolved at the scale of the recursion can identify a fit.
+                if !isfinite(scale) || high - low <= tolerance
                     usable = false
                     break
                 end
