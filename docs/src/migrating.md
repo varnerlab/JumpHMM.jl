@@ -4,7 +4,7 @@
 CurrentModule = JumpHMM
 ```
 
-Version 0.5.0 renames the types, functions, and settings of version 0.4.1, and every model is now made with one `build` function. The old names are gone, with no aliases. With the same inputs and seeds, version 0.5.0 gives the same numbers as version 0.4.1, except for the three changes in [Numbers that differ from 0.4.1](@ref). Version 0.6.0 removes the centering of the own draw of the sector factor model, the fourth change in that list. Version 0.7.1 also corrects sampling from higher trees of a C-vine.
+Version 0.5.0 renames the types, functions, and settings of version 0.4.1, and every model is now made with one `build` function. The old names are gone, with no aliases. With the same inputs and seeds, version 0.5.0 gives the same numbers as version 0.4.1, except for the three changes in [Numbers that differ from 0.4.1](@ref). Version 0.6.0 removes the centering of the own draw of the sector factor model, the fourth change in that list. Version 0.7.1 also corrects sampling from higher trees of a C-vine. Version 0.9.0 makes further corrections, which [Corrections in 0.9](@ref) lists.
 
 ## Portfolio builds in 0.7
 
@@ -38,9 +38,9 @@ Through version 0.8.0, the following five changes affected comparisons with 0.4.
 
 - **C-vine simulation (0.7.1).** For three or more assets, higher trees now use the conditional rank of their root. In 0.7.1 the fit and the first two draws in vine order agreed with earlier versions. Subsequent assets can have different simulated ranks with the same seed.
 
-## Changes after 0.8.0
+## Corrections in 0.9
 
-Rebuild saved hybrid and sector models from their data because they now store additional fitted moments. Copulas now give equal observations their average rank. More accurate likelihoods, conditional inverses and stationary weights can change fits and draws. Hybrid single-index paths remove the marginal mean before adding the regression prediction. The sector model reserves variance for beta drift using the market second moment, and sector portfolios derive separate streams for each path and component.
+Version 0.9.0 corrects calibration, simulation, inference and portfolio calculations, so the same inputs and seeds can give numbers that differ from those of version 0.8.0. Rebuild saved hybrid and sector models from their data because they now store additional fitted moments. Copulas now give equal observations their average rank. More accurate likelihoods, conditional inverses and stationary weights can change fits and draws. Hybrid single-index paths remove the marginal mean before adding the regression prediction. The sector model reserves variance for beta drift using the market second moment, and sector portfolios derive separate streams for each path and component.
 
 Replay searches restart each seeded candidate. The buffer resets between paths, the warm-up counts use corrected ceilings, and the ordinary-day location adjustment includes jumps. The variance ratio centers the daily observations once. These changes can alter both fitted settings and the order of subsequent simulated draws.
 

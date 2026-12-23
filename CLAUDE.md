@@ -60,7 +60,7 @@ Keep exact comparisons with version 0.4.1 for unchanged calculations. The delibe
 - Hybrid single-index simulations remove the marginal training mean before scaling the residual. Sector beta drift uses the market second moment. Sector portfolio seeds identify the path and component, and unseeded calls draw one parent seed. The tests reconstruct the historical paths with their original seeds and check the new paths separately.
 - The Wasserstein distance integrates the empirical CDF gap for unequal samples. Hellinger bins include their left edges and the last bin also includes the maximum. Inference excludes unreachable states. Seeded episode scores leave the caller's stream intact.
 
-Replay and reversal were introduced in 0.8.0. Their corrected calibration, initialization and ordinary-day location adjustment can change fitted settings and paths. A disabled replay buffer draws no additional random numbers. Keep the order of arithmetic and draws for unaffected cases.
+Replay and reversal were introduced in 0.8.0. Version 0.9.0 corrected their calibration, initialization and ordinary-day location adjustment, which can change fitted settings and paths. A disabled replay buffer draws no additional random numbers. Keep the order of arithmetic and draws for unaffected cases.
 
 The files `test/reference/reference-0.4.1.jld2` and `test/reference/reference-0.4.1-checkbounds.jld2` hold the 0.4.1 results. Bounds checking changes the last bit of some sums, so the test loader picks the checkbounds file when the tests run with bounds checking forced on (`Pkg.test()`), and the other file when they run with `--check-bounds=auto`. Run the tests in both modes before a commit. The file `test/reference/README.md` explains how to regenerate the reference files.
 
